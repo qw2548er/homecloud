@@ -25,7 +25,7 @@ const state = {
   tasksTimer: null,
   tasksData: null,
   deferredPrompt: null,
-  showCheck: localStorage.getItem('hc_showcheck') !== '0',
+  deleteMode: false,
 };
 
 /* ---------------- 工具 ---------------- */
@@ -308,7 +308,9 @@ function sortedEntries() {
 function render() {
   renderNav();
   renderCrumbs();
-  $('content').classList.toggle('hide-chk', !state.showCheck);
+  const fileView = ['all', 'image', 'video', 'doc'].includes(state.view);
+  const showChk = state.view === 'trash' || (fileView && state.deleteMode);
+  $('content').classList.toggle('hide-chk', !showChk);
   const isSys = state.view === 'system';
   const isTasks = state.view === 'offline';
   $('sysPage').hidden = !isSys;
@@ -1265,13 +1267,15 @@ function renderToolbar() {
       : (isShares ? ('共 ' + n + ' 个分享链接')
         : (state.view === 'trash' ? ('回收站 · ' + n + ' 项') : ('共 ' + n + ' 项')))));
   $('btnClearTrash').hidden = state.view !== 'trash';
-  const canDeleteAll = ['all', 'image', 'video', 'doc'].includes(state.view) &&
-    state.entries.length > 0 && !(state.me && state.me.readonly);
-  $('btnDeleteAll').hidden = !canDeleteAll;
+  const fileView = ['all', 'image', 'video', 'doc'].includes(state.view);
+  const canBatch = fileView && state.entries.length > 0 && !(state.me && state.me.readonly);
+  $('btnDeleteMode').hidden = !(canBatch && !state.deleteMode);
+  $('btnDeleteSel').hidden = !(fileView && state.deleteMode);
+  $('btnCancelDelete').hidden = !(fileView && state.deleteMode);
+  $('btnDeleteAll').hidden = !(fileView && state.deleteMode && state.entries.length > 0);
   const hasSel = state.selected.size > 0 && state.view === 'trash';
   $('btnRestoreSel').hidden = !hasSel;
   $('btnPurgeSel').hidden = !hasSel;
-  $('btnToggleChk').hidden = isShares || isSys || isTasks;
   $('btnNewFolder').hidden = state.view !== 'all' || !!state.search || !!(state.me && state.me.readonly);
   $('btnUpload').hidden = isShares || isSys || isTasks || !!(state.me && state.me.readonly);
   const chkWrap = $('checkAll').closest('.chk');
@@ -1561,6 +1565,27 @@ async function actionRename(item) {
     await load();
   } catch (e) { toast(e.message, 'err'); }
 }
+async function actionDeleteSelected() {
+  const paths = [...state.selected];
+  if (!paths.length) return toast('先勾选要删除的文件', 'err');
+  const ok = await dialogConfirm({
+    title: '删除选中的 ' + paths.length + ' 项？',
+    message: '会移到回收站，可以在回收站还原。',
+    okText: '删除', danger: true,
+  });
+  if (!ok) return;
+  try {
+    await api(API + '/delete', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paths }),
+    });
+    state.selected.clear();
+    state.deleteMode = false;
+    toast('已移到回收站 ' + paths.length + ' 项', 'ok');
+    await load();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
 async function actionDeleteAllShown() {
   const items = sortedEntries();
   const paths = items.map((e) => e._path);
@@ -1577,6 +1602,7 @@ async function actionDeleteAllShown() {
       body: JSON.stringify({ paths }),
     });
     state.selected.clear();
+    state.deleteMode = false;
     toast('已移到回收站 ' + paths.length + ' 项', 'ok');
     await load();
   } catch (e) { toast(e.message, 'err'); }
@@ -1919,6 +1945,7 @@ function bindEvents() {
       state.view = b.getAttribute('data-view');
       state.path = '';
       state.search = '';
+      state.deleteMode = false;
       $('searchInput').value = '';
       state.selected.clear();
       try { history.replaceState(null, '', '/#/' + state.view); } catch (e) {}
@@ -1930,12 +1957,18 @@ function bindEvents() {
   $('btnNewFolder').onclick = actionNewFolder;
   $('btnUpload').onclick = () => $('filePicker').click();
   $('btnClearTrash').onclick = actionEmptyTrash;
-  $('btnDeleteAll').onclick = actionDeleteAllShown;
-  $('btnToggleChk').onclick = () => {
-    state.showCheck = !state.showCheck;
-    localStorage.setItem('hc_showcheck', state.showCheck ? '1' : '0');
+  $('btnDeleteMode').onclick = () => {
+    state.deleteMode = true;
+    state.selected.clear();
     render();
   };
+  $('btnCancelDelete').onclick = () => {
+    state.deleteMode = false;
+    state.selected.clear();
+    render();
+  };
+  $('btnDeleteSel').onclick = actionDeleteSelected;
+  $('btnDeleteAll').onclick = actionDeleteAllShown;
   $('btnRestoreSel').onclick = () => actionRestore(null);
   $('btnPurgeSel').onclick = async () => {
     const items = state.entries.filter((e) => state.selected.has(e._path));
