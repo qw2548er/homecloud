@@ -1,0 +1,13 @@
+{
+  "name": "我的云盘 HomeCloud",
+  "short_name": "我的云盘",
+  "description": "自己家的局域网网盘",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#eef2f7",
+  "theme_color": "#1e2637",
+  "icons": [
+    {"src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable"}
+  ]
+}

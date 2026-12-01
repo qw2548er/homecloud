@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#1e2637">
 <title>我的云盘</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/static/icon.svg">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%233b82f6' d='M7 18a5 5 0 0 1-.5-9.97A6.5 6.5 0 0 1 19 10.2 4 4 0 0 1 18.5 18H7Z'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/style.css">
 </head>
@@ -65,6 +67,7 @@
       <button class="nav-item" data-view="doc"><svg><use href="#i-doc"/></svg><span>文档</span></button>
       <div class="nav-title">其他</div>
       <button class="nav-item" data-view="shares"><svg><use href="#i-share"/></svg><span>我的分享</span></button>
+      <button class="nav-item" data-view="offline"><svg><use href="#i-download"/></svg><span>离线下载</span></button>
       <button class="nav-item" data-view="trash"><svg><use href="#i-trash"/></svg><span>回收站</span></button>
       <button class="nav-item" data-view="system"><svg><use href="#i-gear"/></svg><span>系统设置</span></button>
     </nav>
@@ -119,6 +122,7 @@
         <div class="empty-sub" id="emptySub">把文件拖进来，或者点右上角「上传」</div>
       </div>
       <div class="sys-page" id="sysPage" hidden></div>
+      <div class="task-page" id="taskPage" hidden></div>
     </section>
 
     <footer class="statusbar">

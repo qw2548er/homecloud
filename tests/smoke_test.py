@@ -206,6 +206,52 @@ def main():
     jreq("/api/photo", {"action": "disable"})
     check("photo disable", jreq("/api/photo")["photo"]["enabled"] is False)
 
+    # 离线下载（直链，从自己服务器拉一个静态文件）
+    off = jreq("/api/tasks/offline", {"action": "add", "url": BASE + "/static/icon.svg",
+                                      "dest": "offline-test", "mode": "http"})["task"]
+    state = ""
+    for _ in range(40):
+        time.sleep(0.5)
+        cur = [t for t in jreq("/api/tasks")["tasks"]["offline"] if t["id"] == off["id"]][0]
+        state = cur["state"]
+        if state in ("done", "error"):
+            break
+    check("offline download", state == "done")
+    check("offline saved", any(e["name"].endswith(".svg")
+                               for e in jreq("/api/list?path=offline-test")["entries"]))
+    jreq("/api/delete", {"paths": ["offline-test"]})
+    jreq("/api/trash/empty", {})
+
+    # 分享提取码 + 下载次数上限
+    st, raw = req("/api/upload?path=", b"share password body",
+                  headers={"X-File-Name": urllib.parse.quote("pwshare.txt")})
+    check("share source upload", json.loads(raw).get("ok") is True)
+    share = jreq("/api/share", {"path": "pwshare.txt", "hours": 1,
+                                "password": "2468", "max_downloads": 1})["share"]
+    share_token = share["token"]
+    page = req("/s/" + share_token)[1].decode("utf-8", "ignore")
+    check("share password page", "请输入提取码" in page)
+    try:
+        jreq("/s/" + share_token + "/unlock", {"password": "bad"})
+        check("share wrong password", False)
+    except urllib.error.HTTPError as e:
+        check("share wrong password", e.code == 403)
+    unlock = urllib.request.Request(
+        BASE + "/s/" + share_token + "/unlock",
+        data=json.dumps({"password": "2468"}).encode(), method="POST",
+        headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(unlock, timeout=10) as r:
+        share_cookie = (r.headers.get("Set-Cookie") or "").split(";")[0]
+    check("share unlock", "share_" in share_cookie)
+    share_headers = {"Cookie": share_cookie}
+    st, raw = req("/s/" + share_token + "/download", headers=share_headers)
+    check("share download", raw == b"share password body")
+    st, raw = req("/s/" + share_token + "/download", headers=share_headers)
+    check("share download limit", "次数已经用完" in raw.decode("utf-8", "ignore"))
+    jreq("/api/share/delete", {"token": share_token})
+    jreq("/api/delete", {"paths": ["pwshare.txt"]})
+    jreq("/api/trash/empty", {})
+
     print("\n全部通过（%d 项）" % ok_count)
 
 

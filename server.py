@@ -37,13 +37,14 @@ import urllib.request
 import uuid
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from tasks import TaskCenter
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(APP_DIR, "static")
 TRASH = ".trash"
 SHARES_FILE = ".shares.json"
 CHUNK = 1 << 20
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -892,6 +893,31 @@ def share_error_html(msg):
     ) % (SHARE_CSS, SHARE_LOGO, html.escape(msg))
 
 
+def share_password_html(share, cookie_name):
+    name = html.escape(share.get("name") or "文件")
+    token = share.get("token") or ""
+    return (
+        "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>%s · 我的云盘</title><style>%s</style></head><body>"
+        "<div class='card'><div class='head'><div class='logo'>%s</div>"
+        "<div><div class='title'>%s</div><div class='meta'>这个分享需要提取码</div></div></div>"
+        "<div class='body'><div style='padding:10px 8px'>"
+        "<input id='pwd' type='password' placeholder='请输入提取码' style='width:100%%;height:42px;"
+        "border:1px solid #d9e2ee;border-radius:9px;padding:0 12px;font-size:14px;outline:none'>"
+        "<div id='err' style='color:#d23b3b;font-size:12.5px;min-height:18px;margin-top:8px'></div>"
+        "<button class='btn' id='go' style='border:none;cursor:pointer'>打开分享</button>"
+        "</div></div><div class='foot'>来自「我的云盘」</div></div>"
+        "<script>"
+        "const go=document.getElementById('go'),pwd=document.getElementById('pwd'),err=document.getElementById('err');"
+        "async function submit(){err.textContent='';const r=await fetch('/s/%s/unlock',{method:'POST',"
+        "headers:{'Content-Type':'application/json'},body:JSON.stringify({password:pwd.value})});"
+        "const j=await r.json().catch(()=>({}));if(r.ok&&j.ok){location.reload()}else{err.textContent=(j&&j.error)||'提取码不对'}}"
+        "go.onclick=submit;pwd.addEventListener('keydown',e=>{if(e.key==='Enter')submit()});pwd.focus();"
+        "</script></body></html>"
+    ) % (name, SHARE_CSS, SHARE_LOGO, name, token)
+
+
 class Cloud:
     def __init__(self, root, name="我的云盘", auth=None):
         self._root = os.path.abspath(root)
@@ -1225,7 +1251,7 @@ class Cloud:
             json.dump(shares, f, ensure_ascii=False, indent=1)
         os.replace(tmp, p)
 
-    def create_share(self, rel, hours=0, owner="_owner"):
+    def create_share(self, rel, hours=0, owner="_owner", password="", max_downloads=0):
         abs_p, rel_norm = self.safe(rel)
         if not os.path.exists(abs_p):
             raise ValueError("文件不存在")
@@ -1247,7 +1273,13 @@ class Cloud:
             "expires_at": (now + int(hours * 3600)) if hours > 0 else 0,
             "downloads": 0,
             "owner": owner,
+            "max_downloads": int(max_downloads or 0),
         }
+        password = (password or "").strip()
+        if password:
+            salt = secrets.token_hex(16)
+            rec["pass_salt"] = salt
+            rec["pass_hash"] = _hash_password(password, salt)
         with self.shares_lock:
             shares = self._load_shares()
             shares[token] = rec
@@ -1266,6 +1298,9 @@ class Cloud:
             r["expired"] = bool(r.get("expires_at") and r["expires_at"] < now)
             r["kind"] = classify(r.get("name") or "", bool(r.get("is_dir")))
             r["ext"] = ext_of(r.get("name") or "")
+            r.pop("pass_salt", None)
+            if r.pop("pass_hash", None):
+                r["has_password"] = True
             out.append(r)
         out.sort(key=lambda r: r.get("created_at", 0), reverse=True)
         return out
@@ -1946,6 +1981,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_response(204)
                 self.end_headers()
                 return
+            if path == "/manifest.webmanifest":
+                return self.serve_static("manifest.webmanifest")
+            if path == "/sw.js":
+                return self.serve_static("sw.js")
             if path.startswith("/static/"):
                 return self.serve_static(path[len("/static/"):])
 
@@ -1965,6 +2004,15 @@ class Handler(BaseHTTPRequestHandler):
             if not self.authorized():
                 return self.need_auth()
 
+            if path == "/api/tasks":
+                tasks = getattr(self.server, "tasks", None)
+                data = tasks.status() if tasks else {"offline": [], "extract": []}
+                auth = self.cloud.auth
+                account = self.current_account()
+                if auth and auth.enabled() and not auth.is_admin(account):
+                    for key in ("offline", "extract"):
+                        data[key] = [t for t in data[key] if t.get("owner") == account]
+                return self.json({"ok": True, "tasks": data})
             if path == "/api/me":
                 auth = self.cloud.auth
                 account = self.current_account() if auth and auth.enabled() else None
@@ -2070,6 +2118,10 @@ class Handler(BaseHTTPRequestHandler):
         auth = self.cloud.auth
         if auth is not None:
             self.cloud.set_scope(auth.scope_root(share.get("owner")))
+        if share.get("pass_hash") and not self.share_unlocked(share):
+            if is_dl:
+                return self.send_share_error("需要提取码")
+            return self.send_share_password_page(share)
         if is_dl:
             return self.handle_share_download(share, q)
         return self.send_share_page(share)
@@ -2092,11 +2144,47 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def share_cookie_name(self, share):
+        return "share_" + share["token"]
+
+    def share_unlocked(self, share):
+        if not share.get("pass_hash"):
+            return True
+        cookie = self.headers.get("Cookie", "") or ""
+        want = hashlib.sha256(("share|" + share["token"] + "|" + share["pass_hash"]).encode()).hexdigest()
+        m = re.search(r"(?:^|;\s*)" + re.escape(self.share_cookie_name(share)) + r"=([0-9a-f]+)", cookie)
+        return bool(m and m.group(1) == want)
+
+    def send_share_password_page(self, share):
+        data = share_password_html(share, self.share_cookie_name(share)).encode("utf-8")
+        self.send_headers(200, "text/html; charset=utf-8", len(data))
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def handle_share_unlock(self, share, token):
+        data = self.read_json()
+        pwd = str(data.get("password") or "")
+        salt = share.get("pass_salt") or ""
+        try:
+            ok = hmac.compare_digest(_hash_password(pwd, salt), share.get("pass_hash") or "")
+        except Exception:
+            ok = False
+        if not ok:
+            return self.fail("提取码不对", 403)
+        value = hashlib.sha256(("share|" + token + "|" + share["pass_hash"]).encode()).hexdigest()
+        self.json_cookie({"ok": True},
+                         "%s=%s; Path=/; Max-Age=86400; HttpOnly; SameSite=Lax"
+                         % (self.share_cookie_name(share), value))
+
     def handle_share_download(self, share, q):
         base = self.cloud.share_abs(share)
         if not os.path.exists(base):
             return self.send_share_error("文件已被删除")
         token = share["token"]
+        if share.get("max_downloads") and int(share.get("downloads", 0)) >= int(share["max_downloads"]):
+            return self.send_share_error("下载次数已经用完了")
         if q.get("zip", ["0"])[0] == "1" and share.get("is_dir"):
             got = self.cloud.zip_dir(share.get("path") or "")
             if not got:
@@ -2131,6 +2219,13 @@ class Handler(BaseHTTPRequestHandler):
             path = parsed.path
             q = urllib.parse.parse_qs(parsed.query)
 
+            m = re.match(r"^/s/([0-9a-f]{32})/unlock/?$", path)
+            if m:
+                token = m.group(1)
+                share = self.cloud.get_share(token)
+                if not share:
+                    return self.fail("链接已过期或被取消", 404)
+                return self.handle_share_unlock(share, token)
             if path == "/api/login":
                 data = self.read_json()
                 uname = str(data.get("username") or "")
@@ -2207,14 +2302,44 @@ class Handler(BaseHTTPRequestHandler):
                 self.require_write()
                 data = self.read_json()
                 rec = self.cloud.create_share(str(data.get("path") or ""), data.get("hours", 0),
-                                              owner=self.current_account() or AuthManager.ADMIN)
+                                              owner=self.current_account() or AuthManager.ADMIN,
+                                              password=str(data.get("password") or ""),
+                                              max_downloads=int(data.get("max_downloads") or 0))
                 rec = dict(rec)
+                rec.pop("pass_salt", None)
+                if rec.pop("pass_hash", None):
+                    rec["has_password"] = True
                 rec["url"] = "/s/" + rec["token"]
                 return self.ok(share=rec)
             if path == "/api/share/delete":
                 self.require_write()
                 data = self.read_json()
                 return self.ok(deleted=self.cloud.delete_share(str(data.get("token") or "")))
+            if path == "/api/tasks/offline":
+                self.require_write()
+                data = self.read_json()
+                tasks = self.server.tasks
+                account = self.current_account() or AuthManager.ADMIN
+                admin = self.is_admin()
+                action = str(data.get("action") or "add")
+                if action == "add":
+                    task = tasks.start_offline(str(data.get("url") or ""),
+                                               str(data.get("dest") or ""),
+                                               str(data.get("mode") or "auto"), account)
+                    return self.ok(task=task)
+                if action == "cancel":
+                    return self.ok(task=tasks.cancel_offline(str(data.get("id") or ""), account, admin))
+                if action == "remove":
+                    tasks.remove_offline(str(data.get("id") or ""), account, admin)
+                    return self.ok()
+                raise ValueError("action 不合法")
+            if path == "/api/tasks/extract":
+                self.require_write()
+                data = self.read_json()
+                task = self.server.tasks.start_extract(str(data.get("path") or ""),
+                                                       str(data.get("dest") or ""),
+                                                       self.current_account() or AuthManager.ADMIN)
+                return self.ok(task=task)
             if path == "/api/users":
                 self.require_admin()
                 data = self.read_json()
@@ -2420,6 +2545,7 @@ def main():
     httpd.daemon_threads = True
     httpd.started_at = time.time()
     httpd.tunnel = TunnelManager(args.port)
+    httpd.tasks = TaskCenter(cloud)
     threading.Thread(target=photo_backup_loop, args=(cloud,), daemon=True).start()
     try:
         settings = load_settings()

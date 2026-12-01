@@ -21,6 +21,10 @@ const state = {
   me: null,
   usersData: null,
   photoData: null,
+  sysTab: localStorage.getItem('hc_systab') || 'overview',
+  tasksTimer: null,
+  tasksData: null,
+  deferredPrompt: null,
 };
 
 /* ---------------- 工具 ---------------- */
@@ -125,7 +129,7 @@ async function enterApp() {
   try {
     const h = decodeURIComponent(location.hash.replace(/^#\/?/, ''));
     if (h) {
-      if (['system', 'shares', 'trash', 'image', 'video', 'doc'].includes(h)) state.view = h;
+      if (['system', 'shares', 'trash', 'offline', 'image', 'video', 'doc'].includes(h)) state.view = h;
       else state.path = h;
     }
   } catch (e) {}
@@ -162,6 +166,10 @@ async function load() {
       j = await api(API + '/shares');
       state.entries = (j.shares || []).map((s) => ({ ...s, _path: s.path || '', _token: s.token }));
       state.usage = j.usage || state.usage;
+    } else if (state.view === 'offline') {
+      await refreshTasks();
+      state.entries = [];
+      j = {};
     } else {
       j = await api(API + '/type?kind=' + encodeURIComponent(state.view));
       state.entries = (j.entries || []).map((e) => ({ ...e, _path: e.path, _dir: e.dir || '' }));
@@ -197,16 +205,27 @@ function render() {
   renderNav();
   renderCrumbs();
   const isSys = state.view === 'system';
+  const isTasks = state.view === 'offline';
   $('sysPage').hidden = !isSys;
+  $('taskPage').hidden = !isTasks;
   if (isSys) {
     $('fileList').hidden = true;
     $('tableHead').hidden = true;
     $('empty').hidden = true;
     renderSystemView();
     startSysPoll();
+    stopTasksPoll();
+  } else if (isTasks) {
+    $('fileList').hidden = true;
+    $('tableHead').hidden = true;
+    $('empty').hidden = true;
+    stopSysPoll();
+    renderTaskView();
+    startTasksPoll();
   } else {
     $('fileList').hidden = false;
     stopSysPoll();
+    stopTasksPoll();
     if (state.view === 'shares') renderShares(); else renderList();
     syncRowSelection();
   }
@@ -240,6 +259,8 @@ function renderCrumbs() {
     html = '<span class="crumb current"><svg style="width:15px;height:15px;margin-right:5px"><use href="#i-share"/></svg>我的分享</span>';
   } else if (state.view === 'system') {
     html = '<span class="crumb current"><svg style="width:15px;height:15px;margin-right:5px"><use href="#i-gear"/></svg>系统设置</span>';
+  } else if (state.view === 'offline') {
+    html = '<span class="crumb current"><svg style="width:15px;height:15px;margin-right:5px"><use href="#i-download"/></svg>离线下载</span>';
   } else if (state.view !== 'all') {
     const names = { image: '图片', video: '视频', doc: '文档' };
     html = '<button class="crumb" data-path="">全部文件</button>' + sep +
@@ -365,6 +386,124 @@ function renderShares() {
   }).join('');
 }
 
+/* ---------------- 离线下载 / 解压任务 ---------------- */
+async function refreshTasks() {
+  const j = await api(API + '/tasks');
+  state.tasksData = j.tasks;
+  return state.tasksData;
+}
+function startTasksPoll() {
+  if (state.tasksTimer) return;
+  state.tasksTimer = setInterval(async () => {
+    if (state.view !== 'offline') return;
+    try { await refreshTasks(); renderTaskView(); renderStatus(); } catch (e) {}
+  }, 2500);
+}
+function stopTasksPoll() {
+  if (state.tasksTimer) { clearInterval(state.tasksTimer); state.tasksTimer = null; }
+}
+function fmtSpeed(n) {
+  if (!n) return '';
+  if (n < 1024) return n + ' B/s';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(0) + ' KB/s';
+  return (n / 1024 / 1024).toFixed(1) + ' MB/s';
+}
+function renderOfflineRow(t) {
+  const pct = t.total ? Math.min(100, Math.floor(t.done / t.total * 100)) : 0;
+  const stateText = { waiting: '等待中', running: '下载中', done: '已完成', error: '失败', canceled: '已取消' }[t.state] || t.state;
+  const right = t.state === 'running'
+    ? (fmtSize(t.done) + (t.total ? ' / ' + fmtSize(t.total) : '') + (t.speed ? ' · ' + fmtSpeed(t.speed) : ''))
+    : (t.total ? fmtSize(t.total) : '');
+  return '<div class="task-row"><div class="task-info">' +
+    '<div class="task-name">' + (t.mode === 'bt' ? '🧲 ' : '🌐 ') + escapeHtml(t.name || t.url) + '</div>' +
+    '<div class="task-meta">' + stateText + ' · ' + escapeHtml(t.dest || '根目录') +
+    (t.error ? ' · ' + escapeHtml(t.error) : '') + '</div>' +
+    '<div class="task-bar"><i style="width:' + pct + '%"></i></div></div>' +
+    '<div class="task-right">' + right + '</div>' +
+    '<div class="task-ops">' +
+    ((t.state === 'running' || t.state === 'waiting') ? '<button class="icon-btn" data-task-cancel="' + t.id + '" title="取消"><svg><use href="#i-close"/></svg></button>' : '') +
+    '<button class="icon-btn" data-task-remove="' + t.id + '" title="移除"><svg><use href="#i-trash"/></svg></button></div></div>';
+}
+function renderExtractRow(t) {
+  const pct = t.total ? Math.min(100, Math.floor(t.done / t.total * 100)) : 0;
+  const stateText = { waiting: '等待中', running: '解压中', done: '已完成', error: '失败' }[t.state] || t.state;
+  return '<div class="task-row"><div class="task-info"><div class="task-name">' + escapeHtml(t.name) + '</div>' +
+    '<div class="task-meta">' + stateText + ' → ' + escapeHtml(t.dest) +
+    (t.state === 'running' ? ' · ' + t.done + '/' + (t.total || '?') : '') +
+    (t.error ? ' · ' + escapeHtml(t.error) : '') + '</div>' +
+    '<div class="task-bar"><i style="width:' + pct + '%"></i></div></div><div class="task-right"></div></div>';
+}
+function renderTaskView() {
+  const p = $('taskPage');
+  if (!p) return;
+  const data = state.tasksData || { offline: [], extract: [] };
+  if (!state.taskMode) state.taskMode = 'http';
+  const mode = state.taskMode;
+  p.innerHTML =
+    '<div class="task-card"><div class="task-head">离线下载<span class="task-sub">粘贴链接，服务端帮你拉到云盘，支持断点续传</span></div>' +
+      '<div class="seg task-mode" id="taskMode">' +
+        '<button class="seg-item' + (mode === 'http' ? ' active' : '') + '" data-task-mode="http">直链下载</button>' +
+        '<button class="seg-item' + (mode === 'bt' ? ' active' : '') + '" data-task-mode="bt">BT / 磁力</button>' +
+      '</div>' +
+      '<div class="task-form">' +
+        '<input class="sys-input" id="taskUrl" placeholder="' + (mode === 'bt' ? '粘贴 magnet:?xt=... 磁力链接' : '粘贴 http(s) 直链，比如安装包 / 整合包地址') + '">' +
+        '<input class="sys-input" id="taskDest" placeholder="保存到云盘目录（默认根目录）">' +
+        '<button class="btn primary" id="taskAdd">开始下载</button>' +
+      '</div>' +
+      (mode === 'bt' ? '<p class="sys-note">BT 模式用 aria2，下载完自动停；没安装时会提示。</p>' : '') +
+    '</div>' +
+    '<div class="task-card"><div class="task-head">下载任务</div>' +
+      (data.offline.length ? data.offline.map(renderOfflineRow).join('') : '<div class="task-empty">还没有下载任务</div>') +
+    '</div>' +
+    '<div class="task-card"><div class="task-head">解压任务</div>' +
+      (data.extract.length ? data.extract.map(renderExtractRow).join('') : '<div class="task-empty">在文件「更多」菜单里选「解压到…」</div>') +
+    '</div>';
+  p.querySelectorAll('[data-task-mode]').forEach((b) => {
+    b.onclick = () => { state.taskMode = b.getAttribute('data-task-mode'); renderTaskView(); };
+  });
+  const addBtn = $('taskAdd');
+  if (addBtn) addBtn.onclick = async () => {
+    const url = $('taskUrl').value.trim();
+    if (!url) return toast('先粘贴链接', 'err');
+    try {
+      await api(API + '/tasks/offline', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'add', url, dest: $('taskDest').value.trim(), mode: state.taskMode }),
+      });
+      toast('已加入下载队列', 'ok');
+      await refreshTasks();
+      renderTaskView();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  p.querySelectorAll('[data-task-cancel]').forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await api(API + '/tasks/offline', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'cancel', id: b.getAttribute('data-task-cancel') }) });
+        await refreshTasks(); renderTaskView();
+      } catch (e) { toast(e.message, 'err'); }
+    };
+  });
+  p.querySelectorAll('[data-task-remove]').forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await api(API + '/tasks/offline', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'remove', id: b.getAttribute('data-task-remove') }) });
+        await refreshTasks(); renderTaskView();
+      } catch (e) { toast(e.message, 'err'); }
+    };
+  });
+}
+async function extractItem(item) {
+  try {
+    await api(API + '/tasks/extract', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: item._path }),
+    });
+    toast('已开始解压，可到「离线下载」页看进度', 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
 /* ---------------- 系统设置 ---------------- */
 async function refreshSystem() {
   const j = await api(API + '/system');
@@ -459,8 +598,10 @@ function renderSystemCards() {
       '<div class="sys-actions"><button class="btn primary" id="btnTunnelStart">开启内网穿透</button>' +
       '<button class="btn" id="btnSysRefresh">刷新状态</button></div>';
   }
-  p.innerHTML = '<div class="sys-grid">' +
-    '<section class="sys-card"><div class="sys-card-head">服务概览<span class="pill ok">运行中</span></div>' +
+  const sysTabs = [['overview','概览'],['network','网络'],['account','账号'],['apps','应用']];
+  const tabsHtml = '<div class="sys-tabs">' + sysTabs.map(([k, l]) => '<button class="sys-tab' + (state.sysTab === k ? ' active' : '') + '" data-sys-tab="' + k + '">' + l + '</button>').join('') + '</div>';
+  p.innerHTML = tabsHtml + '<div class="sys-grid">' +
+    '<section class="sys-card" data-group="overview"><div class="sys-card-head">服务概览<span class="pill ok">运行中</span></div>' +
       '<div class="sys-kv"><span>版本</span><b>v' + escapeHtml(sys.version) + '</b></div>' +
       '<div class="sys-kv"><span>运行时长</span><b>' + escapeHtml(fmtDuration(sys.uptime)) + '</b></div>' +
       '<div class="sys-kv"><span>存储目录</span><code>' + escapeHtml(sys.root) + '</code></div>' +
@@ -469,7 +610,7 @@ function renderSystemCards() {
       (addrRows || '<div class="sys-empty">没检测到可用的网络地址</div>') + '</div>' +
       '<div class="sys-actions"><button class="btn" id="btnSysRefresh">刷新状态</button></div>' +
     '</section>' +
-    '<section class="sys-card"><div class="sys-card-head">开机自启<span class="pill ' + (auto.enabled ? 'ok' : 'off') + '">' +
+    '<section class="sys-card" data-group="overview"><div class="sys-card-head">开机自启<span class="pill ' + (auto.enabled ? 'ok' : 'off') + '">' +
       (auto.enabled ? '已开启' : '未开启') + '</span></div>' +
       '<div class="sys-kv"><span>Shell 钩子</span><b>' + (auto.hook_installed ? '已安装' : '未安装') + '</b></div>' +
       '<div class="sys-kv"><span>守护进程</span><b>' + (auto.daemon_running ? '运行中' : '未运行') + '</b></div>' +
@@ -477,11 +618,11 @@ function renderSystemCards() {
       '<div class="sys-actions"><button class="btn ' + (auto.enabled ? '' : 'primary') + '" id="btnAutoToggle">' +
       (auto.enabled ? '关闭开机自启' : '开启开机自启') + '</button></div>' +
     '</section>' +
-    '<section class="sys-card"><div class="sys-card-head">内网穿透<span class="pill ' +
+    '<section class="sys-card" data-group="network"><div class="sys-card-head">内网穿透<span class="pill ' +
       (tunRunning ? 'ok' : (tunErr ? 'err' : 'off')) + '">' +
       (tunRunning ? '已连接' : (tun.state === 'starting' ? '启动中…' : (tunErr ? '出错' : '未开启'))) +
       '</span></div>' + tunnelHtml + '</section>' +
-    '<section class="sys-card"><div class="sys-card-head">访问密码<span class="pill ' +
+    '<section class="sys-card" data-group="account"><div class="sys-card-head">访问密码<span class="pill ' +
       (authInfo.enabled ? 'ok' : 'off') + '">' + (authInfo.enabled ? '已开启' : '未开启') + '</span></div>' +
       '<div class="sys-kv"><span>登录保护</span><b>' +
       (authInfo.enabled ? '浏览器 / WebDAV 都需要密码' : '当前免密访问') + '</b></div>' +
@@ -490,13 +631,13 @@ function renderSystemCards() {
       (authInfo.enabled ? '修改密码' : '设置访问密码') + '</button>' +
       (authInfo.enabled ? '<button class="btn" id="btnRemovePwd">关闭密码</button>' : '') +
       '</div></section>' +
-    '<section class="sys-card"><div class="sys-card-head">WebDAV<span class="pill off">网络驱动器</span></div>' +
+    '<section class="sys-card" data-group="network"><div class="sys-card-head">WebDAV<span class="pill off">网络驱动器</span></div>' +
       '<div class="sys-kv"><span>地址</span><code>' + escapeHtml(davShown) + '</code></div>' +
       '<p class="sys-note">电脑 / 手机文件管理器可以把这地址加为 WebDAV 网络驱动器，像本地文件夹一样读写云盘。' +
       'Windows 映射前需要允许 HTTP 基本认证（见 README 说明），macOS / 安卓文件管理器直接加即可。</p>' +
       '<div class="sys-actions"><button class="btn" data-copy="' + escapeHtml(davReal) + '">复制 WebDAV 地址</button></div>' +
       '</section>' +
-    '<section class="sys-card"><div class="sys-card-head">多用户<span class="pill ' +
+    '<section class="sys-card" data-group="account"><div class="sys-card-head">多用户<span class="pill ' +
       (usersInfo.multi_user ? 'ok' : 'off') + '">' + (usersInfo.multi_user ? '已开启' : '未开启') + '</span></div>' +
       '<div class="sys-kv"><span>管理员密码</span><b>' +
       (usersInfo.admin_password ? '已设置' : '未设置（请先设置访问密码）') + '</b></div>' +
@@ -504,7 +645,7 @@ function renderSystemCards() {
       '<p class="sys-note">普通用户登录后只看得到自己的目录，可设只读。管理员用用户名 <code>admin</code> + 访问密码登录，能管理全部文件。</p>' +
       '<div class="sys-actions"><button class="btn primary" id="btnAddUser">添加用户</button></div>' +
       '</section>' +
-    '<section class="sys-card"><div class="sys-card-head">相册自动备份<span class="pill ' +
+    '<section class="sys-card" data-group="apps"><div class="sys-card-head">相册自动备份<span class="pill ' +
       (photoInfo.enabled ? 'ok' : 'off') + '">' + (photoInfo.enabled ? '已开启' : '未开启') + '</span></div>' +
       '<div class="sys-kv"><span>上次结果</span><span>' + escapeHtml(photoInfo.last_result || '还没跑过') + '</span></div>' +
       '<p class="sys-note">按间隔把手机相册（或指定目录）增量备份进云盘，重复照片按 SHA1 自动跳过。需要云盘服务在跑。</p>' +
@@ -520,6 +661,12 @@ function renderSystemCards() {
       (photoInfo.enabled ? '关闭自动备份' : '开启自动备份') + '</button>' +
       '<button class="btn" id="btnPhotoRun">立即备份</button>' +
       '</div></section>' +
+    '<section class="sys-card" data-group="apps"><div class="sys-card-head">手机入口<span class="pill off">两种方式</span></div>' +
+      '<div class="sys-kv"><span>方式一</span><b>添加到手机桌面（PWA）</b></div>' +
+      '<div class="sys-actions"><button class="btn primary" id="btnPwaInstall">安装到桌面</button></div>' +
+      '<div class="sys-kv"><span>方式二</span><b>DSH App 内插件入口</b></div>' +
+      '<p class="sys-note">插件入口下一步补上（要按 dsh-go 插件规范重新打包）；现在先用「安装到桌面」，同样是原生图标打开云盘。</p>' +
+      '</section>' +
     '</div>';
 
   p.querySelectorAll('[data-copy]').forEach((btn) => {
@@ -581,6 +728,40 @@ function renderSystemCards() {
   if (photoToggle) photoToggle.onclick = () => photoAction(photoInfo.enabled ? 'disable' : 'enable');
   const photoRun = $('btnPhotoRun');
   if (photoRun) photoRun.onclick = () => photoAction('run');
+  p.querySelectorAll('[data-sys-tab]').forEach((b) => {
+    b.onclick = () => {
+      state.sysTab = b.getAttribute('data-sys-tab');
+      localStorage.setItem('hc_systab', state.sysTab);
+      renderSystemCards();
+    };
+  });
+  applySysTab();
+  const pwaBtn = $('btnPwaInstall');
+  if (pwaBtn) pwaBtn.onclick = () => installPwa();
+}
+
+function applySysTab() {
+  const p = $('sysPage');
+  if (!p) return;
+  p.querySelectorAll('[data-sys-tab]').forEach((b) => {
+    b.classList.toggle('active', b.getAttribute('data-sys-tab') === state.sysTab);
+  });
+  p.querySelectorAll('.sys-card[data-group]').forEach((card) => {
+    card.hidden = card.getAttribute('data-group') !== state.sysTab;
+  });
+}
+function installPwa() {
+  if (state.deferredPrompt) {
+    state.deferredPrompt.prompt();
+    state.deferredPrompt = null;
+    return;
+  }
+  const d = $('dialog');
+  d.innerHTML = '<h3>添加到桌面</h3><p>当前浏览器不支持一键安装，可以手动操作：</p>' +
+    '<p>• 手机 Chrome / Edge：菜单 →「添加到主屏幕」<br>• 手机 Safari：分享 →「添加到主屏幕」<br>• 电脑 Chrome：地址栏右侧安装图标</p>' +
+    '<div class="dialog-actions"><button class="btn primary" id="dlgOk">知道了</button></div>';
+  $('overlay').hidden = false;
+  $('dlgOk').onclick = closeDialog;
 }
 
 function renderUserRows(usersInfo) {
@@ -734,7 +915,10 @@ function renderStatus() {
   const files = items.filter((e) => !e.is_dir);
   const bytes = files.reduce((s, e) => s + (e.size || 0), 0);
   let left = '';
-  if (state.view === 'system') {
+  if (state.view === 'offline') {
+    const t = state.tasksData || { offline: [], extract: [] };
+    left = '下载任务 ' + (t.offline || []).length + ' 个 · 解压任务 ' + (t.extract || []).length + ' 个';
+  } else if (state.view === 'system') {
     const sys = state.system;
     left = sys ? ('我的云盘 v' + sys.version + ' · 端口 ' + sys.port) : '系统设置';
   } else if (state.view === 'shares') {
@@ -759,16 +943,17 @@ function renderToolbar() {
   const n = sortedEntries().length;
   const isShares = state.view === 'shares';
   const isSys = state.view === 'system';
-  $('countText').textContent = isSys ? '系统设置'
+  const isTasks = state.view === 'offline';
+  $('countText').textContent = isSys ? '系统设置' : (isTasks ? '离线下载'
     : (state.search ? ('搜索结果 · ' + n + ' 项')
       : (isShares ? ('共 ' + n + ' 个分享链接')
-        : (state.view === 'trash' ? ('回收站 · ' + n + ' 项') : ('共 ' + n + ' 项'))));
+        : (state.view === 'trash' ? ('回收站 · ' + n + ' 项') : ('共 ' + n + ' 项')))));
   $('btnClearTrash').hidden = state.view !== 'trash';
   $('btnNewFolder').hidden = state.view !== 'all' || !!state.search || !!(state.me && state.me.readonly);
-  $('btnUpload').hidden = isShares || isSys || !!(state.me && state.me.readonly);
+  $('btnUpload').hidden = isShares || isSys || isTasks || !!(state.me && state.me.readonly);
   const chkWrap = $('checkAll').closest('.chk');
-  if (chkWrap) chkWrap.hidden = isShares || isSys;
-  $('viewToggle').hidden = isShares || isSys;
+  if (chkWrap) chkWrap.hidden = isShares || isSys || isTasks;
+  $('viewToggle').hidden = isShares || isSys || isTasks;
   const th = $('tableHead');
   if (th) {
     const cs = th.querySelector('.col-size');
@@ -856,12 +1041,21 @@ async function copyLink(item) {
 async function actionShare(item) {
   const d = $('dialog');
   const options = [['24', '1 天'], ['168', '7 天'], ['720', '30 天'], ['0', '永久']];
+  const autoCode = String(Math.floor(1000 + Math.random() * 9000));
   d.innerHTML =
     '<h3>分享「' + escapeHtml(item.name) + '」</h3>' +
-    '<p>生成一个下载链接，对方不用登录就能打开（需要和你在同一个局域网）。</p>' +
+    '<p>生成下载链接，对方不用登录就能打开；可选提取码和下载次数限制。</p>' +
+    '<div class="share-label">有效期</div>' +
     '<div class="share-opts" id="shareOpts">' +
     options.map(([v, l], i) => '<button class="share-opt' + (i === 1 ? ' active' : '') + '" data-hours="' + v + '">' + l + '</button>').join('') +
     '</div>' +
+    '<div class="share-label">提取码</div>' +
+    '<div class="share-line"><label class="chk-line"><input type="checkbox" id="sharePwdCheck"> 需要提取码</label>' +
+    '<input class="sys-input" id="sharePwdInput" maxlength="8" value="' + autoCode + '" disabled></div>' +
+    '<div class="share-label">下载次数</div>' +
+    '<select class="sys-input" id="shareMax" style="width:100%">' +
+    '<option value="0">不限次数</option><option value="1">1 次（一次性链接）</option>' +
+    '<option value="10">10 次</option><option value="100">100 次</option></select>' +
     '<div class="dialog-actions"><button class="btn" id="dlgCancel">取消</button>' +
     '<button class="btn primary" id="dlgOk">创建分享链接</button></div>';
   $('overlay').hidden = false;
@@ -873,25 +1067,32 @@ async function actionShare(item) {
       hours = b.getAttribute('data-hours');
     };
   });
+  const pwdCheck = $('sharePwdCheck');
+  const pwdInput = $('sharePwdInput');
+  pwdCheck.onchange = () => { pwdInput.disabled = !pwdCheck.checked; };
   $('dlgCancel').onclick = closeDialog;
   $('dlgOk').onclick = async () => {
     try {
+      const password = pwdCheck.checked ? (pwdInput.value.trim() || autoCode) : '';
+      const maxDownloads = Number(($('shareMax') || {}).value || 0);
       const j = await api(API + '/share', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: item._path, hours: Number(hours) }),
+        body: JSON.stringify({ path: item._path, hours: Number(hours), password, max_downloads: maxDownloads }),
       });
-      showShareLink(j.share);
+      showShareLink(j.share, password, maxDownloads);
     } catch (e) { toast(e.message, 'err'); }
   };
 }
 
-function showShareLink(share) {
+function showShareLink(share, password, maxDownloads) {
   const url = location.origin + share.url;
   const d = $('dialog');
   d.innerHTML =
     '<h3>分享链接已生成</h3>' +
     '<p>' + (share.expires_at ? ('有效期到 ' + fmtTime(share.expires_at)) : '永久有效') +
     ' · 对方要在同一个局域网里才能打开</p>' +
+    (password ? '<div class="share-result"><span>提取码</span><b>' + escapeHtml(password) + '</b></div>' : '') +
+    (maxDownloads ? '<div class="share-result"><span>下载次数上限</span><b>' + maxDownloads + ' 次</b></div>' : '') +
     '<input type="text" id="shareUrlInput" readonly value="' + escapeHtml(url) + '">' +
     '<div class="dialog-actions"><button class="btn" id="dlgClose">关闭</button>' +
     '<button class="btn primary" id="dlgCopy">复制链接</button></div>';
@@ -899,8 +1100,9 @@ function showShareLink(share) {
   const inp = $('shareUrlInput');
   inp.focus();
   inp.select();
+  const payload = url + (password ? ('\n提取码：' + password) : '');
   const doCopy = async () => {
-    try { await navigator.clipboard.writeText(url); toast('链接已复制', 'ok'); }
+    try { await navigator.clipboard.writeText(payload); toast('链接已复制', 'ok'); }
     catch (e) {
       try { inp.select(); document.execCommand('copy'); toast('链接已复制', 'ok'); }
       catch (err) { toast('复制失败，请手动复制', 'err'); }
@@ -1060,6 +1262,9 @@ function openCtx(item, x, y) {
     html += itemBtn('download', item.is_dir ? 'i-archive' : 'i-download', item.is_dir ? '下载压缩包' : '下载');
     html += itemBtn('link', 'i-link', '复制下载链接');
     html += itemBtn('share', 'i-share', '分享链接…');
+    if (!item.is_dir && (item.kind === 'archive' || item.ext === 'mrpack' || item.ext === 'jar' || item.ext === 'zip' || item.ext === '7z' || item.ext === 'rar' || item.ext === 'tar' || item.ext === 'gz')) {
+      html += itemBtn('extract', 'i-archive', '解压到…');
+    }
     html += '<div class="sep"></div>';
     html += itemBtn('rename', 'i-file', '重命名');
     html += itemBtn('delete', 'i-trash', '删除', 'danger');
@@ -1076,6 +1281,7 @@ function openCtx(item, x, y) {
       else if (act === 'download') downloadItem(item);
       else if (act === 'link') copyLink(item);
       else if (act === 'share') actionShare(item);
+      else if (act === 'extract') extractItem(item);
       else if (act === 'rename') actionRename(item);
       else if (act === 'delete') {
         state.selected = new Set([item._path]);
@@ -1553,5 +1759,13 @@ $('loginForm').addEventListener('submit', async (e) => {
 });
 
 /* ---------------- 启动 ---------------- */
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  state.deferredPrompt = e;
+});
+
 bindEvents();
 boot();
