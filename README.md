@@ -4,6 +4,8 @@
 ![Python](https://img.shields.io/badge/Python-3.8%2B-3776AB.svg)
 ![Zero Dependencies](https://img.shields.io/badge/dependencies-zero-brightgreen.svg)
 
+简体中文 | [English](README.en.md)
+
 自己用的小网盘，界面按电脑版网盘客户端做（左侧导航 + 顶栏 + 文件列表）。
 手机或电脑都能当存储，同一个 WiFi 下用浏览器访问，不花一分钱、不限速。
 
@@ -47,6 +49,7 @@
 - 列表 / 网格视图，按名称、大小、修改时间排序
 - 图片、视频、音频、文本在线预览
 - 图片 / 视频 / 文档分类，全盘搜索，一键复制下载链接
+- **分享链接**：任意文件 / 文件夹一键生成免登录下载页，支持 1 天 / 7 天 / 30 天 / 永久有效期，侧栏「我的分享」里随时取消
 - 可选访问密码；手机浏览器同样适配
 
 ## 注意
@@ -74,8 +77,12 @@ homecloud/
 │   ├── index.html
 │   ├── style.css
 │   └── app.js
+├── tests/             冒烟测试（python tests/smoke_test.py）
+├── .github/workflows/ CI 与 Release 自动打包
 ├── start-phone.sh     手机 / Linux / macOS 启动脚本
 ├── start-windows.bat  Windows 启动脚本
+├── CHANGELOG.md       更新日志
+├── README.en.md       English README
 ├── README.md
 └── LICENSE            MIT 开源协议
 ```

@@ -1,0 +1,64 @@
+# HomeCloud · 我的云盘
+
+![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
+![Python](https://img.shields.io/badge/Python-3.8%2B-3776AB.svg)
+![Zero Dependencies](https://img.shields.io/badge/dependencies-zero-brightgreen.svg)
+
+[简体中文](README.md) | English
+
+A tiny self-hosted cloud drive for home use. The web UI is designed like a desktop
+cloud-drive client (sidebar + toolbar + file list). Use a phone or a PC as storage,
+then open it from any device on the same Wi-Fi — no fees, no speed limits,
+no third-party dependencies.
+
+> Why another cloud drive? Because "keep your files in your own hands" should not
+> require a subscription. One Python file, zero dependencies — put it on an old
+> phone at home and you have a home NAS.
+
+## Run on a phone (recommended: keep it plugged in at home)
+
+1. Open a terminal on the device (or ask the agent to start it).
+2. Run:
+
+   ```bash
+   cd homecloud
+   python3 server.py --port 8899
+   ```
+
+3. The terminal prints the LAN address, e.g. `http://192.168.1.8:8899`.
+4. Open that address from any browser on the same Wi-Fi.
+
+Storage defaults to `/sdcard/我的云盘` on Android (`/sdcard/` mounted), or `./storage`
+elsewhere. Add a password with `python3 server.py --password secret`.
+
+> The phone and the client must be on the same LAN: usually the same Wi-Fi.
+> Without Wi-Fi, use the phone's hotspot, or USB tethering.
+
+## Run on a PC
+
+1. Install Python 3 (<https://www.python.org/downloads/>).
+2. Copy the `homecloud` folder to the PC.
+3. Double-click `start-windows.bat` (or run `python server.py`).
+4. Open `http://127.0.0.1:8899` locally; from a phone use the printed LAN address.
+
+## Features
+
+- Upload (drag & drop, multi-select, streaming for large files), download, folder zip download
+- New folder, rename, delete → recycle bin (restore / empty)
+- List & grid views, sort by name / size / time
+- Inline preview for images, video, audio and text files
+- Collections for images / videos / documents, global search, copy download link
+- **Share links**: create a no-login download page for any file or folder,
+  with 1 day / 7 days / 30 days / permanent expiry, revokable at any time
+- Optional access password; responsive on mobile browsers
+
+## Notes
+
+- LAN use only. Do not expose the port to the public internet.
+- While a phone acts as storage, keep the app running in the background and keep it
+  charged; Android may kill background processes.
+- Change the port with `--port 8900`; change storage with `--root /path/to/dir`.
+
+## License
+
+[MIT](LICENSE) — use it, modify it, ship it, keep the copyright notice.

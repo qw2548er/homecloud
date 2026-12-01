@@ -114,6 +114,10 @@ async function load() {
       state.entries = (j.entries || []).map((e) => ({ ...e, _path: joinPath(j.path, e.name), _dir: j.path }));
       state.usage = j.usage;
       state.path = j.path || '';
+    } else if (state.view === 'shares') {
+      j = await api(API + '/shares');
+      state.entries = (j.shares || []).map((s) => ({ ...s, _path: s.path || '', _token: s.token }));
+      state.usage = j.usage || state.usage;
     } else {
       j = await api(API + '/type?kind=' + encodeURIComponent(state.view));
       state.entries = (j.entries || []).map((e) => ({ ...e, _path: e.path, _dir: e.dir || '' }));
@@ -148,7 +152,7 @@ function sortedEntries() {
 function render() {
   renderNav();
   renderCrumbs();
-  renderList();
+  if (state.view === 'shares') renderShares(); else renderList();
   syncRowSelection();
   renderStorage();
   renderStatus();
@@ -170,6 +174,8 @@ function renderCrumbs() {
       '<span class="crumb current">搜索「' + escapeHtml(state.search) + '」</span>';
   } else if (state.view === 'trash') {
     html = '<span class="crumb current"><svg style="width:15px;height:15px;margin-right:5px"><use href="#i-trash"/></svg>回收站</span>';
+  } else if (state.view === 'shares') {
+    html = '<span class="crumb current"><svg style="width:15px;height:15px;margin-right:5px"><use href="#i-share"/></svg>我的分享</span>';
   } else if (state.view !== 'all') {
     const names = { image: '图片', video: '视频', doc: '文档' };
     html = '<button class="crumb" data-path="">全部文件</button>' + sep +
@@ -261,6 +267,40 @@ function renderList() {
   listEl.innerHTML = html;
 }
 
+function renderShares() {
+  const listEl = $('fileList');
+  const emptyEl = $('empty');
+  listEl.className = 'file-list';
+  $('tableHead').hidden = false;
+  const items = state.entries;
+  if (!items.length) {
+    listEl.innerHTML = '';
+    emptyEl.hidden = false;
+    $('emptyTitle').textContent = '还没有分享链接';
+    $('emptySub').textContent = '在文件上点「更多 → 分享链接…」，生成一个对方不用登录的下载链接';
+    return;
+  }
+  emptyEl.hidden = true;
+  listEl.innerHTML = items.map((s) => {
+    const expText = s.expires_at ? ('有效期至 ' + fmtTime(s.expires_at)) : '永久有效';
+    const sub = (s.path || '') + ' · ' + expText + (s.expired ? ' · 已过期' : '');
+    return (
+      '<div class="row share-row" data-token="' + escapeHtml(s.token) + '">' +
+        '<label class="chk"><input type="checkbox" disabled></label>' +
+        '<div class="name-cell">' + typeIconHtml(s) +
+          '<div class="name-main"><span class="name-text">' + escapeHtml(s.name || '未命名') + '</span>' +
+          '<span class="name-sub">' + escapeHtml(sub) + '</span></div></div>' +
+        '<span class="size-cell">' + (s.downloads || 0) + ' 次</span>' +
+        '<span class="time-cell">' + (s.expires_at ? fmtTime(s.expires_at) : '永久') + '</span>' +
+        '<span class="ops-cell">' +
+          '<button class="icon-btn" data-act="copy" title="复制分享链接"><svg><use href="#i-link"/></svg></button>' +
+          '<button class="icon-btn" data-act="revoke" title="取消分享"><svg><use href="#i-trash"/></svg></button>' +
+        '</span>' +
+      '</div>'
+    );
+  }).join('');
+}
+
 function renderStorage() {
   const u = state.usage || {};
   const total = u.total || 0, free = u.free || 0, used = u.used || 0;
@@ -278,7 +318,9 @@ function renderStatus() {
   const files = items.filter((e) => !e.is_dir);
   const bytes = files.reduce((s, e) => s + (e.size || 0), 0);
   let left = '';
-  if (state.view === 'trash') {
+  if (state.view === 'shares') {
+    left = '共 ' + items.length + ' 个分享链接';
+  } else if (state.view === 'trash') {
     left = '回收站 ' + items.length + ' 项 · 占用 ' + fmtSize(bytes);
   } else {
     left = '共 ' + items.length + ' 项 · 文件夹 ' + dirs + ' · 文件 ' + files.length + ' · 共 ' + fmtSize(bytes);
@@ -290,10 +332,23 @@ function renderStatus() {
 
 function renderToolbar() {
   const n = sortedEntries().length;
+  const isShares = state.view === 'shares';
   $('countText').textContent = state.search ? ('搜索结果 · ' + n + ' 项')
-    : (state.view === 'trash' ? ('回收站 · ' + n + ' 项') : ('共 ' + n + ' 项'));
+    : (isShares ? ('共 ' + n + ' 个分享链接')
+      : (state.view === 'trash' ? ('回收站 · ' + n + ' 项') : ('共 ' + n + ' 项')));
   $('btnClearTrash').hidden = state.view !== 'trash';
   $('btnNewFolder').hidden = state.view !== 'all' || !!state.search;
+  $('btnUpload').hidden = isShares;
+  const chkWrap = $('checkAll').closest('.chk');
+  if (chkWrap) chkWrap.hidden = isShares;
+  $('viewToggle').hidden = isShares;
+  const th = $('tableHead');
+  if (th) {
+    const cs = th.querySelector('.col-size');
+    const ct = th.querySelector('.col-time');
+    if (cs && cs.firstChild) cs.firstChild.nodeValue = isShares ? '下载次数' : '大小';
+    if (ct && ct.firstChild) ct.firstChild.nodeValue = isShares ? '有效期' : '修改时间';
+  }
   document.querySelectorAll('#viewToggle .seg-item').forEach((b) => {
     b.classList.toggle('active', b.getAttribute('data-mode') === state.viewMode);
   });
@@ -368,6 +423,87 @@ async function copyLink(item) {
     try { document.execCommand('copy'); toast('下载链接已复制', 'ok'); } catch (err) { toast('复制失败：' + url, 'err'); }
     ta.remove();
   }
+}
+
+/* ---------------- 分享 ---------------- */
+async function actionShare(item) {
+  const d = $('dialog');
+  const options = [['24', '1 天'], ['168', '7 天'], ['720', '30 天'], ['0', '永久']];
+  d.innerHTML =
+    '<h3>分享「' + escapeHtml(item.name) + '」</h3>' +
+    '<p>生成一个下载链接，对方不用登录就能打开（需要和你在同一个局域网）。</p>' +
+    '<div class="share-opts" id="shareOpts">' +
+    options.map(([v, l], i) => '<button class="share-opt' + (i === 1 ? ' active' : '') + '" data-hours="' + v + '">' + l + '</button>').join('') +
+    '</div>' +
+    '<div class="dialog-actions"><button class="btn" id="dlgCancel">取消</button>' +
+    '<button class="btn primary" id="dlgOk">创建分享链接</button></div>';
+  $('overlay').hidden = false;
+  let hours = '168';
+  d.querySelectorAll('.share-opt').forEach((b) => {
+    b.onclick = () => {
+      d.querySelectorAll('.share-opt').forEach((x) => x.classList.remove('active'));
+      b.classList.add('active');
+      hours = b.getAttribute('data-hours');
+    };
+  });
+  $('dlgCancel').onclick = closeDialog;
+  $('dlgOk').onclick = async () => {
+    try {
+      const j = await api(API + '/share', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: item._path, hours: Number(hours) }),
+      });
+      showShareLink(j.share);
+    } catch (e) { toast(e.message, 'err'); }
+  };
+}
+
+function showShareLink(share) {
+  const url = location.origin + share.url;
+  const d = $('dialog');
+  d.innerHTML =
+    '<h3>分享链接已生成</h3>' +
+    '<p>' + (share.expires_at ? ('有效期到 ' + fmtTime(share.expires_at)) : '永久有效') +
+    ' · 对方要在同一个局域网里才能打开</p>' +
+    '<input type="text" id="shareUrlInput" readonly value="' + escapeHtml(url) + '">' +
+    '<div class="dialog-actions"><button class="btn" id="dlgClose">关闭</button>' +
+    '<button class="btn primary" id="dlgCopy">复制链接</button></div>';
+  $('overlay').hidden = false;
+  const inp = $('shareUrlInput');
+  inp.focus();
+  inp.select();
+  const doCopy = async () => {
+    try { await navigator.clipboard.writeText(url); toast('链接已复制', 'ok'); }
+    catch (e) {
+      try { inp.select(); document.execCommand('copy'); toast('链接已复制', 'ok'); }
+      catch (err) { toast('复制失败，请手动复制', 'err'); }
+    }
+  };
+  $('dlgCopy').onclick = doCopy;
+  $('dlgClose').onclick = () => { closeDialog(); load(); };
+}
+
+async function copyShareLink(share) {
+  const url = location.origin + share.url;
+  try { await navigator.clipboard.writeText(url); toast('分享链接已复制', 'ok'); }
+  catch (e) { toast('复制失败：' + url, 'err'); }
+}
+
+async function revokeShare(share) {
+  const ok = await dialogConfirm({
+    title: '取消分享？',
+    message: '「' + (share.name || '') + '」的分享链接会立即失效。',
+    okText: '取消分享', danger: true,
+  });
+  if (!ok) return;
+  try {
+    await api(API + '/share/delete', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: share.token }),
+    });
+    toast('已取消分享', 'ok');
+    await load();
+  } catch (e) { toast(e.message, 'err'); }
 }
 
 /* ---------------- 对话框 ---------------- */
@@ -496,6 +632,7 @@ function openCtx(item, x, y) {
     html += itemBtn('open', item.is_dir ? 'i-folder' : 'i-file', item.is_dir ? '打开' : '预览');
     html += itemBtn('download', item.is_dir ? 'i-archive' : 'i-download', item.is_dir ? '下载压缩包' : '下载');
     html += itemBtn('link', 'i-link', '复制下载链接');
+    html += itemBtn('share', 'i-share', '分享链接…');
     html += '<div class="sep"></div>';
     html += itemBtn('rename', 'i-file', '重命名');
     html += itemBtn('delete', 'i-trash', '删除', 'danger');
@@ -511,6 +648,7 @@ function openCtx(item, x, y) {
       if (act === 'open') openItem(item);
       else if (act === 'download') downloadItem(item);
       else if (act === 'link') copyLink(item);
+      else if (act === 'share') actionShare(item);
       else if (act === 'rename') actionRename(item);
       else if (act === 'delete') {
         state.selected = new Set([item._path]);
@@ -776,6 +914,19 @@ function bindEvents() {
   listEl.addEventListener('click', (e) => {
     const row = e.target.closest('.row');
     if (!row) return;
+    if (state.view === 'shares') {
+      const share = state.entries.find((x) => x.token === row.getAttribute('data-token'));
+      if (!share) return;
+      const btn = e.target.closest('[data-act]');
+      if (btn) {
+        e.stopPropagation();
+        if (btn.getAttribute('data-act') === 'copy') copyShareLink(share);
+        else if (btn.getAttribute('data-act') === 'revoke') revokeShare(share);
+      } else {
+        copyShareLink(share);
+      }
+      return;
+    }
     const item = state.entries.find((x) => x._path === row.getAttribute('data-path'));
     if (!item) return;
     if (e.target.closest('.chk')) {
@@ -804,6 +955,11 @@ function bindEvents() {
   listEl.addEventListener('dblclick', (e) => {
     const row = e.target.closest('.row');
     if (!row || e.target.closest('.chk') || e.target.closest('.ops-cell')) return;
+    if (state.view === 'shares') {
+      const share = state.entries.find((x) => x.token === row.getAttribute('data-token'));
+      if (share) copyShareLink(share);
+      return;
+    }
     const item = state.entries.find((x) => x._path === row.getAttribute('data-path'));
     if (item) openItem(item);
   });

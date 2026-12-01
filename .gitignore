@@ -8,3 +8,4 @@ venv/
 Thumbs.db
 *.hcpart-*
 *.log
+.shares.json

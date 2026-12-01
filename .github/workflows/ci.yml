@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  smoke-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Python 语法检查
+        run: python -m py_compile server.py tests/smoke_test.py
+      - name: 启动服务并跑冒烟测试
+        run: |
+          set -e
+          python server.py --port 8899 --root "$RUNNER_TEMP/cloud" &
+          trap "kill $! || true" EXIT
+          python tests/smoke_test.py http://127.0.0.1:8899

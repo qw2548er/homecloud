@@ -15,6 +15,7 @@
 
 import argparse
 import hashlib
+import html
 import json
 import mimetypes
 import os
@@ -33,8 +34,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(APP_DIR, "static")
 TRASH = ".trash"
+SHARES_FILE = ".shares.json"
 CHUNK = 1 << 20
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 IMAGE_EXT = {"png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif", "heic", "jfif"}
 VIDEO_EXT = {"mp4", "mkv", "avi", "mov", "webm", "m4v", "ts", "flv", "wmv", "mpg", "mpeg", "3gp"}
@@ -109,6 +111,101 @@ def safe_name(name):
     return name
 
 
+def human_size(n):
+    try:
+        n = float(n or 0)
+    except (TypeError, ValueError):
+        n = 0
+    if n < 1024:
+        return "%d B" % int(n)
+    for unit in ("KB", "MB", "GB", "TB"):
+        n /= 1024.0
+        if n < 1024:
+            break
+    return ("%.1f %s" % (n, unit)) if n >= 10 else ("%.2f %s" % (n, unit))
+
+
+SHARE_CSS = """
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+  background:linear-gradient(160deg,#1c2331,#283a58 70%,#1a2740);min-height:100vh;display:flex;
+  align-items:flex-start;justify-content:center;padding:7vh 16px;color:#1f2937}
+.card{width:min(720px,100%);background:#fff;border-radius:18px;box-shadow:0 30px 70px rgba(0,0,0,.35);
+  overflow:hidden;animation:pop .25s ease}
+@keyframes pop{from{transform:translateY(10px);opacity:0}to{transform:none;opacity:1}}
+.head{padding:24px;background:linear-gradient(135deg,#f5f9ff,#eef4ff);border-bottom:1px solid #e8eef7;
+  display:flex;align-items:center;gap:14px}
+.logo{width:46px;height:46px;border-radius:13px;background:linear-gradient(150deg,#4f8df9,#2563eb);
+  display:grid;place-items:center;flex:none;color:#fff}
+.logo svg{width:26px;height:26px}
+.title{font-size:18px;font-weight:600;word-break:break-all}
+.meta{font-size:12.5px;color:#7f8ea6;margin-top:4px}
+.body{padding:8px 18px 20px}
+.btn{display:inline-block;background:linear-gradient(135deg,#4285f4,#2563eb);color:#fff;
+  padding:10px 18px;border-radius:9px;font-size:13.5px;text-decoration:none;font-weight:500}
+.bar{padding:14px 8px 4px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+ul{list-style:none}
+li{border-bottom:1px solid #f0f4fa}
+li:last-child{border-bottom:none}
+a.row{display:flex;align-items:center;gap:10px;padding:12px 8px;text-decoration:none;color:#26364c;border-radius:8px}
+a.row:hover{background:#f5f9ff}
+.fname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13.5px}
+.fsize{color:#93a2b8;font-size:12px;flex:none}
+.fbtn{color:#2563eb;font-size:12.5px;flex:none}
+.foot{padding:14px 24px 18px;font-size:11.5px;color:#9aa8bd;border-top:1px solid #f0f4fa;text-align:center}
+.note{color:#93a2b8;font-size:12.5px;margin:6px 8px 12px}
+"""
+
+SHARE_LOGO = ("<svg viewBox='0 0 24 24' fill='currentColor'>"
+              "<path d='M7 19a5.5 5.5 0 0 1-.6-10.96A6.5 6.5 0 0 1 19 10.7 4.15 4.15 0 0 1 18.6 19H7Z'/></svg>")
+
+
+def share_page_html(share, files, token):
+    name = html.escape(share.get("name") or "文件")
+    total = sum(int(sz or 0) for _, _, sz in files)
+    if share.get("is_dir"):
+        meta = "%d 个文件 · 共 %s" % (len(files), human_size(total))
+    else:
+        meta = human_size(share.get("size") or 0)
+    exp = ("永久有效" if not share.get("expires_at")
+           else time.strftime("%Y-%m-%d %H:%M", time.localtime(share["expires_at"])))
+    rows = []
+    for rel, fn, sz in files:
+        href = "/s/%s/download" % token
+        if rel:
+            href += "?rel=" + urllib.parse.quote(rel)
+        rows.append(
+            '<li><a class="row" href="%s"><span class="fname">%s</span>'
+            '<span class="fsize">%s</span><span class="fbtn">下载</span></a></li>'
+            % (href, html.escape(fn), human_size(sz)))
+    if not rows:
+        rows.append('<li style="padding:16px 8px;color:#9aa8bd">空文件夹</li>')
+    zip_btn = ""
+    if share.get("is_dir") and len(files) > 1:
+        zip_btn = '<a class="btn" href="/s/%s/download?zip=1">打包下载全部</a>' % token
+    return (
+        "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>%s · 我的云盘</title><style>%s</style></head><body>"
+        "<div class='card'><div class='head'><div class='logo'>%s</div>"
+        "<div><div class='title'>%s</div><div class='meta'>%s · 有效期 %s</div></div></div>"
+        "<div class='body'><div class='bar'>%s</div><ul>%s</ul></div>"
+        "<div class='foot'>来自「我的云盘」· 自己家的网盘，不花一分钱</div></div></body></html>"
+    ) % (name, SHARE_CSS, SHARE_LOGO, name, meta, exp, zip_btn, "".join(rows))
+
+
+def share_error_html(msg):
+    return (
+        "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>分享不可用 · 我的云盘</title><style>%s</style></head><body>"
+        "<div class='card'><div class='head'><div class='logo'>%s</div>"
+        "<div><div class='title'>分享不可用</div><div class='meta'>%s</div></div></div>"
+        "<div class='body'><p class='note'>这个链接可能已过期、被取消，或者分享的文件已经被删除。</p></div>"
+        "<div class='foot'>来自「我的云盘」</div></div></body></html>"
+    ) % (SHARE_CSS, SHARE_LOGO, html.escape(msg))
+
+
 class Cloud:
     def __init__(self, root, name="我的云盘", password=""):
         self.root = os.path.abspath(root)
@@ -116,6 +213,7 @@ class Cloud:
         self.password = password
         self.token = hashlib.sha256(("homecloud|" + password).encode()).hexdigest() if password else ""
         self._usage_lock = threading.Lock()
+        self.shares_lock = threading.Lock()
         self._usage_cache = None
         self._usage_ts = 0
         os.makedirs(self.root, exist_ok=True)
@@ -148,7 +246,7 @@ class Cloud:
         except OSError as e:
             raise ValueError("无法读取文件夹：%s" % e)
         for name in names:
-            if name == TRASH:
+            if name in (TRASH, SHARES_FILE):
                 continue
             if name.startswith(".hcpart-"):
                 continue
@@ -173,6 +271,8 @@ class Cloud:
             rel_base = os.path.relpath(base, self.root)
             rel_base = "" if rel_base == "." else rel_base.replace(os.sep, "/")
             for name in dirs + files:
+                if name in (TRASH, SHARES_FILE):
+                    continue
                 if kw in name.lower():
                     abs_p = os.path.join(base, name)
                     e = entry_of(abs_p, name, name in dirs)
@@ -196,6 +296,8 @@ class Cloud:
             rel_base = os.path.relpath(base, self.root)
             rel_base = "" if rel_base == "." else rel_base.replace(os.sep, "/")
             for name in files:
+                if name == SHARES_FILE:
+                    continue
                 if classify(name, False) != kind:
                     continue
                 abs_p = os.path.join(base, name)
@@ -229,7 +331,7 @@ class Cloud:
                     if not d.startswith(".hcpart-"):
                         dirs += 1
                 for f in fs:
-                    if f.startswith(".hcpart-"):
+                    if f.startswith(".hcpart-") or f == SHARES_FILE:
                         continue
                     try:
                         used += os.path.getsize(os.path.join(base, f))
@@ -378,6 +480,120 @@ class Cloud:
             shutil.rmtree(os.path.join(troot, tid), ignore_errors=True)
         self._usage_cache = None
 
+    # ---------- 分享 ----------
+    def shares_path(self):
+        return os.path.join(self.root, SHARES_FILE)
+
+    def _load_shares(self):
+        p = self.shares_path()
+        if not os.path.exists(p):
+            return {}
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _save_shares(self, shares):
+        p = self.shares_path()
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(shares, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, p)
+
+    def create_share(self, rel, hours=0):
+        abs_p, rel_norm = self.safe(rel)
+        if not os.path.exists(abs_p):
+            raise ValueError("文件不存在")
+        if abs_p == self.root:
+            raise ValueError("不能分享整个云盘根目录")
+        try:
+            hours = float(hours or 0)
+        except (TypeError, ValueError):
+            hours = 0
+        now = int(time.time())
+        token = uuid.uuid4().hex
+        rec = {
+            "token": token,
+            "path": rel_norm,
+            "name": os.path.basename(abs_p) or rel_norm,
+            "is_dir": os.path.isdir(abs_p),
+            "size": 0 if os.path.isdir(abs_p) else os.path.getsize(abs_p),
+            "created_at": now,
+            "expires_at": (now + int(hours * 3600)) if hours > 0 else 0,
+            "downloads": 0,
+        }
+        with self.shares_lock:
+            shares = self._load_shares()
+            shares[token] = rec
+            self._save_shares(shares)
+        return rec
+
+    def list_shares(self):
+        with self.shares_lock:
+            shares = self._load_shares()
+        out = []
+        now = time.time()
+        for token, rec in shares.items():
+            r = dict(rec)
+            r["token"] = token
+            r["url"] = "/s/" + token
+            r["expired"] = bool(r.get("expires_at") and r["expires_at"] < now)
+            r["kind"] = classify(r.get("name") or "", bool(r.get("is_dir")))
+            r["ext"] = ext_of(r.get("name") or "")
+            out.append(r)
+        out.sort(key=lambda r: r.get("created_at", 0), reverse=True)
+        return out
+
+    def delete_share(self, token):
+        with self.shares_lock:
+            shares = self._load_shares()
+            if token not in shares:
+                return False
+            shares.pop(token, None)
+            self._save_shares(shares)
+        return True
+
+    def get_share(self, token):
+        with self.shares_lock:
+            shares = self._load_shares()
+        r = shares.get(token)
+        if not r:
+            return None
+        if r.get("expires_at") and r["expires_at"] < time.time():
+            return None
+        return r
+
+    def share_abs(self, share):
+        return self.safe(share.get("path") or "")[0]
+
+    def share_files(self, share, limit=500):
+        base = self.share_abs(share)
+        if not os.path.isdir(base):
+            return [("", share.get("name") or "", share.get("size") or 0)]
+        out = []
+        for root, dirs, files in os.walk(base):
+            dirs.sort()
+            for fn in sorted(files):
+                fp = os.path.join(root, fn)
+                rel = os.path.relpath(fp, base).replace(os.sep, "/")
+                try:
+                    sz = os.path.getsize(fp)
+                except OSError:
+                    sz = 0
+                out.append((rel, fn, sz))
+                if len(out) >= limit:
+                    return out
+        return out
+
+    def bump_share_download(self, token):
+        with self.shares_lock:
+            shares = self._load_shares()
+            if token in shares:
+                shares[token]["downloads"] = int(shares[token].get("downloads", 0)) + 1
+                self._save_shares(shares)
+
     def zip_dir(self, rel):
         abs_p, rel_norm = self.safe(rel)
         if not os.path.isdir(abs_p):
@@ -387,10 +603,13 @@ class Cloud:
         with zipfile.ZipFile(tmp.name, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as z:
             base = abs_p
             for root, dirs, files in os.walk(base):
+                dirs[:] = [d for d in dirs if d != TRASH]
                 for d in dirs:
                     dp = os.path.join(root, d)
                     z.writestr(os.path.relpath(dp, base).replace(os.sep, "/") + "/", "")
                 for fn in files:
+                    if fn == SHARES_FILE or fn.startswith(".hcpart-"):
+                        continue
                     fp = os.path.join(root, fn)
                     arc = os.path.relpath(fp, base).replace(os.sep, "/")
                     try:
@@ -543,6 +762,10 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith("/static/"):
                 return self.serve_static(path[len("/static/"):])
 
+            # 分享页：公开访问，不需要登录（链接本身就是凭证）
+            if path.startswith("/s/"):
+                return self.handle_share(path, q)
+
             # 登录状态先于鉴权判断，未登录时前端靠它显示登录框
             if path == "/api/ping":
                 return self.json({"ok": True, "name": self.cloud.name, "version": VERSION,
@@ -550,6 +773,10 @@ class Handler(BaseHTTPRequestHandler):
 
             if not self.authorized():
                 return self.need_auth()
+
+            if path == "/api/shares":
+                return self.json({"ok": True, "shares": self.cloud.list_shares(),
+                                  "usage": self.cloud.usage()})
 
             if path == "/api/list":
                 rel, entries = self.cloud.list_dir(q.get("path", [""])[0])
@@ -614,6 +841,70 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    # ---------- 分享页面（公开，无需登录） ----------
+    def handle_share(self, path, q):
+        m = re.match(r"^/s/([0-9a-f]{32})(/download)?/?$", path)
+        if not m:
+            return self.fail("页面不存在", 404)
+        token, is_dl = m.group(1), bool(m.group(2))
+        share = self.cloud.get_share(token)
+        if not share:
+            return self.send_share_error("链接已过期或被取消")
+        if is_dl:
+            return self.handle_share_download(share, q)
+        return self.send_share_page(share)
+
+    def send_share_error(self, msg):
+        data = share_error_html(msg).encode("utf-8")
+        self.send_headers(200, "text/html; charset=utf-8", len(data))
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def send_share_page(self, share):
+        files = (self.cloud.share_files(share) if share.get("is_dir")
+                 else [("", share.get("name") or "", share.get("size") or 0)])
+        data = share_page_html(share, files, share["token"]).encode("utf-8")
+        self.send_headers(200, "text/html; charset=utf-8", len(data))
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def handle_share_download(self, share, q):
+        base = self.cloud.share_abs(share)
+        if not os.path.exists(base):
+            return self.send_share_error("文件已被删除")
+        token = share["token"]
+        if q.get("zip", ["0"])[0] == "1" and share.get("is_dir"):
+            got = self.cloud.zip_dir(share.get("path") or "")
+            if not got:
+                return self.send_share_error("文件夹不存在")
+            tmp_name, zname = got
+            try:
+                self.cloud.bump_share_download(token)
+                return self.send_fs_file(tmp_name, download=zname)
+            finally:
+                try:
+                    os.remove(tmp_name)
+                except OSError:
+                    pass
+        if share.get("is_dir"):
+            rel = urllib.parse.unquote(q.get("rel", [""])[0]).replace("\\", "/")
+            parts = [p for p in rel.split("/") if p not in ("", ".")]
+            if any(p == ".." for p in parts):
+                return self.fail("路径不合法", 400)
+            target = os.path.abspath(os.path.join(base, *parts))
+            if target != base and not target.startswith(base + os.sep):
+                return self.fail("路径不合法", 400)
+            if not os.path.isfile(target):
+                return self.fail("文件不存在", 404)
+            self.cloud.bump_share_download(token)
+            return self.send_fs_file(target, download=os.path.basename(target))
+        self.cloud.bump_share_download(token)
+        return self.send_fs_file(base, download=os.path.basename(base))
+
     def do_POST(self):
         try:
             parsed = urllib.parse.urlparse(self.path)
@@ -652,6 +943,15 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/api/upload":
                 return self.handle_upload(q)
+            if path == "/api/share":
+                data = self.read_json()
+                rec = self.cloud.create_share(str(data.get("path") or ""), data.get("hours", 0))
+                rec = dict(rec)
+                rec["url"] = "/s/" + rec["token"]
+                return self.ok(share=rec)
+            if path == "/api/share/delete":
+                data = self.read_json()
+                return self.ok(deleted=self.cloud.delete_share(str(data.get("token") or "")))
             if path in ("/api/mkdir", "/api/rename", "/api/delete",
                         "/api/trash/restore", "/api/trash/purge", "/api/trash/empty"):
                 data = self.read_json()

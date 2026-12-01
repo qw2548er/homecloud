@@ -1,0 +1,25 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 打包源码 zip
+        run: |
+          zip -r "homecloud-${GITHUB_REF_NAME}.zip" \
+            server.py static README.md README.en.md LICENSE CHANGELOG.md \
+            start-phone.sh start-windows.bat
+      - name: 发布 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: homecloud-*.zip
+          generate_release_notes: true
