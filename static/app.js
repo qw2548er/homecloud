@@ -389,11 +389,12 @@ function renderSystemCards() {
   const tunErr = tun.state === 'error';
   const addrRows = (sys.addresses || []).map((a) => {
     const url = 'http://' + a.ip + ':' + sys.port;
+    const shown = 'http://' + (a.ip_display || a.ip) + ':' + sys.port;
     const kind = a.kind === 'lan' ? '局域网' : (a.kind === 'mobile' ? '流量网（外网进不来）' : '网络');
     return '<div class="sys-addr"><span class="addr-if">' + escapeHtml(a.iface) + '</span>' +
       '<span class="addr-kind">' + kind + '</span>' +
-      '<code>' + escapeHtml(url) + '</code>' +
-      '<button class="btn small" data-copy="' + escapeHtml(url) + '">复制</button></div>';
+      '<code>' + escapeHtml(shown) + '</code>' +
+      '<button class="btn small" data-copy="' + escapeHtml(url) + '" title="复制真实地址">复制</button></div>';
   }).join('');
   let tunnelHtml = '';
   if (tunRunning) {
@@ -515,7 +516,13 @@ function renderStatus() {
     if (state.selected.size) left += ' · 已选 ' + state.selected.size + ' 项';
   }
   $('statusLeft').textContent = left;
-  $('statusRight').textContent = '访问地址 ' + location.host + ' · 仅局域网';
+  const hostname = location.hostname || '';
+  const isTunnel = /trycloudflare\.com$/i.test(hostname);
+  let hostText;
+  if (isTunnel) hostText = '公网 · ' + location.host;
+  else if (hostname === '127.0.0.1' || hostname === 'localhost') hostText = location.host;
+  else hostText = '局域网访问（地址已打码）';
+  $('statusRight').textContent = '访问地址 ' + hostText;
 }
 
 function renderToolbar() {

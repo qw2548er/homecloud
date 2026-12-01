@@ -112,6 +112,7 @@ def main():
     # 系统设置 / 开机自启
     info = jreq("/api/system")["system"]
     check("system info", bool(info.get("version")) and "tunnel" in info and "autostart" in info)
+    check("masked addresses", all("ip_display" in a for a in info.get("addresses", [])))
     auto = jreq("/api/system/autostart", {"enabled": True})["autostart"]
     check("autostart enable", auto.get("hook_installed") is True)
     auto = jreq("/api/system/autostart", {"enabled": False})["autostart"]

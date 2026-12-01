@@ -21,13 +21,8 @@ LOG_FILE = os.path.join(SETTINGS_DIR, "daemon.log")
 
 
 def log(msg):
-    line = time.strftime("%Y-%m-%d %H:%M:%S ") + msg
-    print(line, flush=True)
-    try:
-        with open(LOG_FILE, "a", encoding="utf-8") as f:
-            f.write(line + "\n")
-    except OSError:
-        pass
+    # stdout 由启动方重定向到 daemon.log，这里只打印一次，避免重复写两份
+    print(time.strftime("%Y-%m-%d %H:%M:%S ") + msg, flush=True)
 
 
 def load_settings():

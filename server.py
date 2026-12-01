@@ -40,7 +40,7 @@ STATIC_DIR = os.path.join(APP_DIR, "static")
 TRASH = ".trash"
 SHARES_FILE = ".shares.json"
 CHUNK = 1 << 20
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -185,6 +185,19 @@ def stop_daemon():
         pass
 
 
+def mask_ip(ip):
+    """把真实局域网 IP 打成 192.168.×.××× 这种码，避免终端截图/日志泄露。"""
+    if not ip:
+        return ip
+    if ":" in ip:
+        parts = [p for p in ip.split(":") if p]
+        return ":".join(parts[:2]) + ":…"
+    parts = ip.split(".")
+    if len(parts) == 4:
+        return "%s.%s.×.×××" % (parts[0], parts[1])
+    return "×.×.×.×"
+
+
 def list_addresses():
     out = []
     try:
@@ -215,6 +228,7 @@ def list_addresses():
         except Exception:
             pass
     for a in out:
+        a["ip_display"] = mask_ip(a["ip"])
         name = a["iface"].lower()
         if name.startswith(("wlan", "wl", "eth", "en", "wlp", "enp", "ens")):
             a["kind"] = "lan"
@@ -1556,6 +1570,8 @@ def main():
     parser.add_argument("--password", default=env.get("HC_PASSWORD") or "", help="访问口令；留空则局域网内免密")
     parser.add_argument("--name", default=env.get("HC_NAME") or "我的云盘", help="云盘名字")
     parser.add_argument("--verbose", action="store_true", help="打印每个请求日志")
+    parser.add_argument("--show-ip", action="store_true",
+                        help="在终端打印真实局域网地址（默认打码成 192.168.×.×××）")
     args = parser.parse_args()
 
     if not os.path.exists(os.path.join(APP_DIR, "static", "index.html")):
@@ -1591,7 +1607,11 @@ def main():
     if cloud.password:
         print(" 访问口令 : 已开启")
     for ip in get_lan_ips():
-        print(" 电脑访问 : http://%s:%d" % (ip, args.port))
+        if args.show_ip:
+            print(" 电脑访问 : http://%s:%d" % (ip, args.port))
+        else:
+            print(" 电脑访问 : http://%s:%d  （地址已打码，加 --show-ip 显示真实地址）"
+                  % (mask_ip(ip), args.port))
     print(" 本机访问 : http://127.0.0.1:%d" % args.port)
     print(" 系统设置 : http://127.0.0.1:%d/#/system （开机自启 / 内网穿透）" % args.port)
     if tunnel_on:

@@ -5,6 +5,12 @@ SETTINGS_DIR="$HOME/.homecloud"
 PID_FILE="$SETTINGS_DIR/daemon.pid"
 mkdir -p "$SETTINGS_DIR" 2>/dev/null
 
+# 防止 .profile 和 .bashrc 同时触发时拉起两个守护进程
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$SETTINGS_DIR/daemon.lock"
+  flock -n 9 || exit 0
+fi
+
 running=0
 if [ -f "$PID_FILE" ]; then
   pid="$(cat "$PID_FILE" 2>/dev/null)"

@@ -25,7 +25,8 @@ no third-party dependencies.
    python3 server.py --port 8899
    ```
 
-3. The terminal prints the LAN address, e.g. `http://192.168.1.8:8899`.
+3. The terminal prints the LAN address masked as `http://192.168.×.×××:8899` by default.
+   Start with `--show-ip` to print the real address, or copy it from the System settings page.
 4. Open that address from any browser on the same Wi-Fi.
 
 Storage defaults to `/sdcard/我的云盘` on Android (`/sdcard/` mounted), or `./storage`
