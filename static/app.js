@@ -1263,6 +1263,9 @@ function renderToolbar() {
       : (isShares ? ('共 ' + n + ' 个分享链接')
         : (state.view === 'trash' ? ('回收站 · ' + n + ' 项') : ('共 ' + n + ' 项')))));
   $('btnClearTrash').hidden = state.view !== 'trash';
+  const canDeleteAll = ['all', 'image', 'video', 'doc'].includes(state.view) &&
+    state.entries.length > 0 && !(state.me && state.me.readonly);
+  $('btnDeleteAll').hidden = !canDeleteAll;
   $('btnNewFolder').hidden = state.view !== 'all' || !!state.search || !!(state.me && state.me.readonly);
   $('btnUpload').hidden = isShares || isSys || isTasks || !!(state.me && state.me.readonly);
   const chkWrap = $('checkAll').closest('.chk');
@@ -1552,6 +1555,27 @@ async function actionRename(item) {
     await load();
   } catch (e) { toast(e.message, 'err'); }
 }
+async function actionDeleteAllShown() {
+  const items = sortedEntries();
+  const paths = items.map((e) => e._path);
+  if (!paths.length) return toast('当前列表是空的', 'err');
+  const ok = await dialogConfirm({
+    title: '全部删除？',
+    message: '当前列表共 ' + paths.length + ' 项，会全部移到回收站（可在回收站还原）。',
+    okText: '全部删除', danger: true,
+  });
+  if (!ok) return;
+  try {
+    await api(API + '/delete', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paths }),
+    });
+    state.selected.clear();
+    toast('已移到回收站 ' + paths.length + ' 项', 'ok');
+    await load();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
 async function actionDelete() {
   const paths = [...state.selected];
   if (!paths.length) return;
@@ -1900,6 +1924,7 @@ function bindEvents() {
   $('btnNewFolder').onclick = actionNewFolder;
   $('btnUpload').onclick = () => $('filePicker').click();
   $('btnClearTrash').onclick = actionEmptyTrash;
+  $('btnDeleteAll').onclick = actionDeleteAllShown;
   $('btnLogout').onclick = async () => {
     try { await fetch(API + '/logout', { method: 'POST' }); } catch (e) {}
     location.reload();

@@ -69,6 +69,17 @@ def main():
     st, raw = req("/download?path=" + urllib.parse.quote(name + "/hello.txt"))
     check("download", raw == payload)
 
+    # 批量删除（界面「全部删除」用同一接口）
+    jreq("/api/mkdir", {"path": "", "name": "批量删除测试"})
+    for fn in ("a.txt", "b.txt"):
+        req("/api/upload?path=" + urllib.parse.quote("批量删除测试"), b"x",
+            headers={"X-File-Name": urllib.parse.quote(fn)})
+    jreq("/api/delete", {"paths": ["批量删除测试/a.txt", "批量删除测试/b.txt"]})
+    left = [e["name"] for e in jreq("/api/list?path=" + urllib.parse.quote("批量删除测试"))["entries"]]
+    check("batch delete", "a.txt" not in left and "b.txt" not in left)
+    jreq("/api/delete", {"paths": ["批量删除测试"]})
+    jreq("/api/trash/empty", {})
+
     # 分片上传（断点续传）
     part = b"chunked upload test " * 100
     total_bytes = len(part)
