@@ -44,6 +44,7 @@ elsewhere. Add a password with `python3 server.py --password secret`.
 ## Features
 
 - Upload (drag & drop, multi-select, streaming for large files), download, folder zip download
+- **Resumable uploads**: automatic 4 MB chunks, retries on flaky networks, "retry" continues from the last chunk
 - New folder, rename, delete → recycle bin (restore / empty)
 - List & grid views, sort by name / size / time
 - Inline preview for images, video, audio and text files
@@ -51,6 +52,24 @@ elsewhere. Add a password with `python3 server.py --password secret`.
 - **Share links**: create a no-login download page for any file or folder,
   with 1 day / 7 days / 30 days / permanent expiry, revokable at any time
 - Optional access password; responsive on mobile browsers
+
+## Run with Docker / NAS
+
+```bash
+docker compose up -d --build
+```
+
+Then open `http://host-ip:8899`; data lives in `./storage`. Uncomment `HC_PASSWORD`
+in `docker-compose.yml` to add a password.
+
+## Photo backup (optional)
+
+```bash
+python3 tools/backup_photos.py --src /sdcard/DCIM/Camera --dest /sdcard/我的云盘/手机相册
+```
+
+Copies new photos/videos into a cloud folder with SHA1 dedupe. Use `--dry-run` first.
+Schedule it with cron / Task Scheduler if you want automatic backups.
 
 ## Notes
 

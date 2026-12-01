@@ -64,6 +64,22 @@ def main():
     st, raw = req("/download?path=" + urllib.parse.quote(name + "/hello.txt"))
     check("download", raw == payload)
 
+    # 分片上传（断点续传）
+    part = b"chunked upload test " * 100
+    total_bytes = len(part)
+    hdrs = {"X-File-Name": urllib.parse.quote("chunked.txt"), "X-Upload-Total": str(total_bytes)}
+    uid = "a" * 32
+    st, raw = req("/api/upload/chunk?path=" + urllib.parse.quote(name) +
+                  "&upload=" + uid + "&offset=0", part[:120], headers=hdrs)
+    j1 = json.loads(raw)
+    check("chunk upload part1", j1.get("ok") is True and j1.get("done") is False)
+    st, raw = req("/api/upload/chunk?path=" + urllib.parse.quote(name) +
+                  "&upload=" + uid + "&offset=120", part[120:], headers=hdrs)
+    j2 = json.loads(raw)
+    check("chunk upload part2", j2.get("ok") is True and j2.get("done") is True)
+    st, raw = req("/download?path=" + urllib.parse.quote(name + "/chunked.txt"))
+    check("chunk upload content", raw == part)
+
     st, raw = req("/zip?path=" + urllib.parse.quote(name))
     check("zip folder", raw[:2] == b"PK")
 

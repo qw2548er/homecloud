@@ -36,7 +36,7 @@ STATIC_DIR = os.path.join(APP_DIR, "static")
 TRASH = ".trash"
 SHARES_FILE = ".shares.json"
 CHUNK = 1 << 20
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 IMAGE_EXT = {"png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif", "heic", "jfif"}
 VIDEO_EXT = {"mp4", "mkv", "avi", "mov", "webm", "m4v", "ts", "flv", "wmv", "mpg", "mpeg", "3gp"}
@@ -218,6 +218,25 @@ class Cloud:
         self._usage_ts = 0
         os.makedirs(self.root, exist_ok=True)
         os.makedirs(os.path.join(self.root, TRASH), exist_ok=True)
+        self._cleanup_temp()
+
+    def _cleanup_temp(self):
+        """清理 24 小时前残留的分片上传临时文件。"""
+        cutoff = time.time() - 86400
+        try:
+            for base, dirs, files in os.walk(self.root):
+                dirs[:] = [d for d in dirs if d != TRASH]
+                for fn in files:
+                    if not fn.startswith(".hcpart-"):
+                        continue
+                    fp = os.path.join(base, fn)
+                    try:
+                        if os.path.getmtime(fp) < cutoff:
+                            os.remove(fp)
+                    except OSError:
+                        pass
+        except Exception:
+            pass
 
     # ---------- path ----------
     def safe(self, rel):
@@ -943,6 +962,8 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/api/upload":
                 return self.handle_upload(q)
+            if path == "/api/upload/chunk":
+                return self.handle_upload_chunk(q)
             if path == "/api/share":
                 data = self.read_json()
                 rec = self.cloud.create_share(str(data.get("path") or ""), data.get("hours", 0))
@@ -1021,6 +1042,53 @@ class Handler(BaseHTTPRequestHandler):
         self.cloud._usage_cache = None
         self.ok(name=os.path.basename(dest), size=total)
 
+    def handle_upload_chunk(self, q):
+        """分片上传：支持断点续传。客户端按 offset 逐片上传，最后一片自动合并。"""
+        abs_dir, _ = self.cloud.safe(q.get("path", [""])[0])
+        if not os.path.isdir(abs_dir):
+            raise ValueError("目标文件夹不存在")
+        upload_id = q.get("upload", [""])[0]
+        if not re.fullmatch(r"[0-9a-f]{32}", upload_id):
+            raise ValueError("上传任务不合法")
+        name = safe_name(urllib.parse.unquote(self.headers.get("X-File-Name", "") or ""))
+        try:
+            offset = int(q.get("offset", ["0"])[0])
+            total = int(self.headers.get("X-Upload-Total") or "0")
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise ValueError("分片参数不合法")
+        tmp = os.path.join(abs_dir, ".hcpart-" + upload_id)
+        if total == 0 and n == 0:
+            open(tmp, "wb").close()
+            dest = self.cloud.dedupe(abs_dir, name)
+            os.replace(tmp, dest)
+            self.cloud._usage_cache = None
+            return self.ok(done=True, received=0, total=0, name=os.path.basename(dest))
+        if n <= 0:
+            raise ValueError("空分片")
+        cur = os.path.getsize(tmp) if os.path.exists(tmp) else 0
+        if offset > cur:
+            raise ValueError("断点位置不对")
+        if offset < cur:
+            return self.ok(done=(total > 0 and cur >= total), received=cur, total=total)
+        with open(tmp, "ab") as f:
+            got = 0
+            while got < n:
+                chunk = self.rfile.read(min(CHUNK, n - got))
+                if not chunk:
+                    break
+                f.write(chunk)
+                got += len(chunk)
+        if got != n:
+            raise ValueError("分片不完整，请重试")
+        cur += n
+        if total > 0 and cur >= total:
+            dest = self.cloud.dedupe(abs_dir, name)
+            os.replace(tmp, dest)
+            self.cloud._usage_cache = None
+            return self.ok(done=True, received=cur, total=total, name=os.path.basename(dest))
+        return self.ok(done=False, received=cur, total=total)
+
 
 def get_lan_ips():
     ips = []
@@ -1050,12 +1118,14 @@ def default_root():
 
 
 def main():
+    env = os.environ
     parser = argparse.ArgumentParser(description="我的云盘 HomeCloud —— 家庭局域网网盘")
-    parser.add_argument("--root", default=default_root(), help="存储目录（默认 /sdcard/我的云盘 或 ./storage）")
-    parser.add_argument("--port", type=int, default=8899, help="端口，默认 8899")
-    parser.add_argument("--host", default="0.0.0.0", help="监听地址，默认 0.0.0.0")
-    parser.add_argument("--password", default="", help="访问口令；留空则局域网内免密")
-    parser.add_argument("--name", default="我的云盘", help="云盘名字")
+    parser.add_argument("--root", default=env.get("HC_ROOT") or default_root(),
+                        help="存储目录（默认 /sdcard/我的云盘 或 ./storage）")
+    parser.add_argument("--port", type=int, default=int(env.get("HC_PORT") or 8899), help="端口，默认 8899")
+    parser.add_argument("--host", default=env.get("HC_HOST") or "0.0.0.0", help="监听地址，默认 0.0.0.0")
+    parser.add_argument("--password", default=env.get("HC_PASSWORD") or "", help="访问口令；留空则局域网内免密")
+    parser.add_argument("--name", default=env.get("HC_NAME") or "我的云盘", help="云盘名字")
     parser.add_argument("--verbose", action="store_true", help="打印每个请求日志")
     args = parser.parse_args()
 

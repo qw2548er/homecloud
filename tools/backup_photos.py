@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""把手机相册（或电脑上的照片目录）增量备份到云盘目录，按 SHA1 去重。
+
+用法：
+  python3 tools/backup_photos.py --src /sdcard/DCIM/Camera --dest /sdcard/我的云盘/手机相册
+  python3 tools/backup_photos.py --src D:\\Photos --dest D:\\云盘\\照片 --dry-run
+  python3 tools/backup_photos.py --src /sdcard/DCIM --dest /sdcard/我的云盘/手机相册 --flat
+
+可以配合 cron / Windows 任务计划定时跑；重复文件会跳过，已备份的不会重复复制。
+"""
+import argparse
+import hashlib
+import os
+import shutil
+import sys
+import time
+
+MEDIA_EXT = {
+    "jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "bmp", "avif",
+    "mp4", "mov", "m4v", "3gp", "mkv",
+}
+
+
+def sha1_of(path):
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(1 << 20)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
+def main():
+    ap = argparse.ArgumentParser(description="相册增量备份到 HomeCloud 云盘目录")
+    ap.add_argument("--src", required=True, help="照片来源目录，例如 /sdcard/DCIM/Camera")
+    ap.add_argument("--dest", required=True, help="云盘里的目标目录，例如 /sdcard/我的云盘/手机相册")
+    ap.add_argument("--ext", default="", help="只看这些扩展名（逗号分隔），默认图片 + 视频")
+    ap.add_argument("--flat", action="store_true", help="全部平铺到目标目录，不按年月建子目录")
+    ap.add_argument("--dry-run", action="store_true", help="只打印会备份哪些，不实际复制")
+    args = ap.parse_args()
+
+    if not os.path.isdir(args.src):
+        sys.exit("来源目录不存在：%s" % args.src)
+    exts = {e.strip().lower() for e in args.ext.split(",") if e.strip()} or MEDIA_EXT
+    os.makedirs(args.dest, exist_ok=True)
+    print("来源:", args.src)
+    print("目标:", args.dest)
+
+    have = set()
+    for root, dirs, files in os.walk(args.dest):
+        for fn in files:
+            try:
+                have.add(sha1_of(os.path.join(root, fn)))
+            except OSError:
+                pass
+    print("目标里已有 %d 个文件" % len(have))
+
+    added = skipped = 0
+    for root, dirs, files in os.walk(args.src):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for fn in sorted(files):
+            ext = fn.rsplit(".", 1)[-1].lower() if "." in fn else ""
+            if ext not in exts:
+                continue
+            src = os.path.join(root, fn)
+            try:
+                digest = sha1_of(src)
+            except OSError:
+                continue
+            if digest in have:
+                skipped += 1
+                continue
+            if args.flat:
+                sub = args.dest
+            else:
+                sub = os.path.join(args.dest,
+                                   time.strftime("%Y-%m", time.localtime(os.path.getmtime(src))))
+            target = os.path.join(sub, fn)
+            if os.path.exists(target):
+                base, ext2 = os.path.splitext(fn)
+                i = 1
+                while os.path.exists(target):
+                    target = os.path.join(sub, "%s (%d)%s" % (base, i, ext2))
+                    i += 1
+            print(("会备份 " if args.dry_run else "备份 ") + src + "  ->  " + target)
+            if not args.dry_run:
+                os.makedirs(sub, exist_ok=True)
+                shutil.copy2(src, target)
+                have.add(digest)
+            added += 1
+
+    print("\n完成：新增 %d 个，跳过重复 %d 个。" % (added, skipped))
+    if args.dry_run:
+        print("（dry-run，没有实际复制）")
+
+
+if __name__ == "__main__":
+    main()

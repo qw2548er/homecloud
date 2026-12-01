@@ -42,9 +42,19 @@
 
 存储目录默认在文件夹里的 `storage/`，也可以用 `--root` 指定，比如 `--root D:\云盘`。
 
+## 用 Docker / NAS 跑
+
+```bash
+docker compose up -d --build
+```
+
+打开 `http://宿主机IP:8899`，数据在 `./storage` 里。想加密码就取消 `docker-compose.yml`
+里 `HC_PASSWORD` 的注释。家里有 NAS / 小主机的话，这是最省事的常驻方式。
+
 ## 功能
 
 - 上传（拖拽 / 多选 / 大文件流式上传）、下载、文件夹打包下载
+- **断点续传**：自动 4MB 分片上传，网络断了会重试，失败可点「重试」从断点继续
 - 新建文件夹、重命名、删除 → 回收站（可还原、可清空）
 - 列表 / 网格视图，按名称、大小、修改时间排序
 - 图片、视频、音频、文本在线预览
@@ -59,6 +69,16 @@
 - 端口被占用就换一个：`--port 8900`。
 - 数据都在存储目录里，换设备时把整个文件夹拷走即可。
 
+## 相册备份（可选）
+
+```bash
+# 把手机相册增量备份进云盘，重复照片按 SHA1 自动跳过
+python3 tools/backup_photos.py --src /sdcard/DCIM/Camera --dest /sdcard/我的云盘/手机相册
+```
+
+电脑上同理：`--src D:\Photos --dest D:\云盘\照片`。想先看看会复制哪些，加 `--dry-run`。
+可以配合 cron / Windows 任务计划定时跑。
+
 ## 启动参数
 
 | 参数 | 默认值 | 说明 |
@@ -67,6 +87,8 @@
 | `--port` | `8899` | 端口 |
 | `--password` | 空 | 访问口令，留空则局域网内免密 |
 | `--name` | `我的云盘` | 云盘名称 |
+
+对应环境变量：`HC_ROOT` / `HC_PORT` / `HC_HOST` / `HC_PASSWORD` / `HC_NAME`（Docker 里用）。
 
 ## 目录结构
 
@@ -77,8 +99,11 @@ homecloud/
 │   ├── index.html
 │   ├── style.css
 │   └── app.js
+├── tools/             小工具（相册增量备份）
 ├── tests/             冒烟测试（python tests/smoke_test.py）
 ├── .github/workflows/ CI 与 Release 自动打包
+├── Dockerfile         Docker / NAS 部署
+├── docker-compose.yml
 ├── start-phone.sh     手机 / Linux / macOS 启动脚本
 ├── start-windows.bat  Windows 启动脚本
 ├── CHANGELOG.md       更新日志

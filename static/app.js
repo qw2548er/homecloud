@@ -801,42 +801,91 @@ function updateUploadSummary() {
     }, 3200);
   }
 }
+const CHUNK_SIZE = 4 * 1024 * 1024;
+function wait(ms) { return new Promise((r) => setTimeout(r, ms)); }
+function newUploadId() {
+  if (window.crypto && crypto.randomUUID) return crypto.randomUUID().replace(/-/g, '');
+  return (Date.now().toString(16) + Math.random().toString(16).slice(2)).padEnd(32, '0').slice(0, 32);
+}
 function runUpload(item) {
   return new Promise((resolve) => {
-    const { file } = item;
+    const file = item.file;
+    if (!item.uploadId) item.uploadId = newUploadId();
+    if (!item.offset) item.offset = 0;
     const pctEl = item.el.querySelector('.u-pct');
     const bar = item.el.querySelector('.u-bar i');
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', API + '/upload?path=' + encodeURIComponent(item.dir));
-    xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
-    xhr.upload.onprogress = (e) => {
-      if (!e.lengthComputable) return;
-      const p = Math.floor((e.loaded / e.total) * 100);
+    item.el.classList.remove('err');
+    const setPct = () => {
+      const p = file.size ? Math.floor((Math.min(item.offset, file.size) / file.size) * 100) : 100;
       pctEl.textContent = p + '%';
       bar.style.width = p + '%';
     };
-    xhr.onload = () => {
-      let j = null;
-      try { j = JSON.parse(xhr.responseText); } catch (e) { j = null; }
-      if (xhr.status === 401) { showLogin(); fail('需要登录'); return; }
-      if (xhr.status === 200 && j && j.ok) {
-        item.el.classList.add('done');
-        pctEl.textContent = '完成';
-        bar.style.width = '100%';
-        resolve();
-      } else {
-        fail((j && j.error) || '上传失败');
-      }
-    };
-    xhr.onerror = () => fail('网络错误');
-    function fail(msg) {
+    const fail = (msg) => {
       item.el.classList.add('err');
       pctEl.textContent = msg;
       bar.style.width = '100%';
+      if (!item.el.querySelector('.u-retry')) {
+        const btn = document.createElement('button');
+        btn.className = 'u-retry';
+        btn.textContent = '重试（从断点继续）';
+        btn.onclick = () => {
+          btn.remove();
+          runUpload(item).then(() => { updateUploadSummary(); setTimeout(() => load(), 400); });
+        };
+        item.el.appendChild(btn);
+      }
       toast(file.name + '：' + msg, 'err');
       resolve();
-    }
-    xhr.send(file);
+    };
+    const sendChunk = (blob, offset) => new Promise((res) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', API + '/upload/chunk?path=' + encodeURIComponent(item.dir) +
+        '&upload=' + item.uploadId + '&offset=' + offset);
+      xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
+      xhr.setRequestHeader('X-Upload-Total', String(file.size));
+      xhr.onload = () => {
+        let j = null;
+        try { j = JSON.parse(xhr.responseText); } catch (e) { j = null; }
+        if (xhr.status === 401) { showLogin(); return res(null); }
+        if (xhr.status === 200 && j && j.ok) return res(j);
+        res(null);
+      };
+      xhr.onerror = () => res(null);
+      xhr.send(blob);
+    });
+    const run = async () => {
+      if (file.size === 0) {
+        let j = null;
+        for (let a = 0; a < 5 && !j; a++) {
+          j = await sendChunk(new Blob([]), 0);
+          if (!j) await wait(700 * (a + 1));
+        }
+        if (!j) return fail('网络不稳定');
+        item.el.classList.add('done');
+        pctEl.textContent = '完成';
+        bar.style.width = '100%';
+        return resolve();
+      }
+      setPct();
+      while (item.offset < file.size) {
+        const end = Math.min(item.offset + CHUNK_SIZE, file.size);
+        const blob = file.slice(item.offset, end);
+        let j = null;
+        for (let attempt = 0; attempt < 6 && !j; attempt++) {
+          j = await sendChunk(blob, item.offset);
+          if (!j) await wait(800 * (attempt + 1));
+        }
+        if (!j) return fail('断线了');
+        item.offset = j.done ? file.size : Math.max(item.offset, j.received || (item.offset + blob.size));
+        setPct();
+      }
+      item.el.classList.add('done');
+      pctEl.textContent = '完成';
+      bar.style.width = '100%';
+      updateUploadSummary();
+      resolve();
+    };
+    run();
   });
 }
 
