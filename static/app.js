@@ -664,8 +664,8 @@ function renderSystemCards() {
     '<section class="sys-card" data-group="apps"><div class="sys-card-head">手机入口<span class="pill off">两种方式</span></div>' +
       '<div class="sys-kv"><span>方式一</span><b>添加到手机桌面（PWA）</b></div>' +
       '<div class="sys-actions"><button class="btn primary" id="btnPwaInstall">安装到桌面</button></div>' +
-      '<div class="sys-kv"><span>方式二</span><b>DSH App 内插件入口</b></div>' +
-      '<p class="sys-note">插件入口下一步补上（要按 dsh-go 插件规范重新打包）；现在先用「安装到桌面」，同样是原生图标打开云盘。</p>' +
+      '<div class="sys-kv"><span>方式二</span><b>DSH App 内插件入口（已安装）</b></div>' +
+      '<p class="sys-note">App 输入框上方会出现「云盘」状态条，点开可看状态、复制地址、公网打开；加号面板里也有「云盘」。没出现的话去 App 的「引擎」页重启一次引擎。</p>' +
       '</section>' +
     '</div>';
 

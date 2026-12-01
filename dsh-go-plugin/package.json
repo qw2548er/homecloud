@@ -1,0 +1,36 @@
+{
+  "name": "local-homecloud",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "dsh": ">=0.2.1-rc.2 <0.3.0-0"
+  },
+  "dshGo": {
+    "v": 1,
+    "title": { "zh": "我的云盘", "en": "HomeCloud" },
+    "icon": "cloud",
+    "contributes": {
+      "composer.strip": [
+        { "id": "hc-strip", "icon": "cloud", "panel": "hc-panel" }
+      ],
+      "composer.tools": [
+        { "id": "hc-tool", "label": { "zh": "云盘", "en": "Cloud" }, "icon": "cloud", "panel": "hc-panel" }
+      ],
+      "panels": [
+        {
+          "id": "hc-panel",
+          "title": { "zh": "我的云盘", "en": "HomeCloud" },
+          "icon": "cloud",
+          "placement": ["chat.panel", "features", "session.tab"]
+        }
+      ]
+    }
+  }
+}
