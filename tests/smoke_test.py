@@ -122,6 +122,19 @@ def main():
     st, raw = req("/download?path=" + urllib.parse.quote(name + "/hello.txt"))
     check("trash restore", raw == payload)
 
+    # 回收站批量恢复（界面「恢复选中」用同一接口）
+    for fn in ("batch-a.txt", "batch-b.txt"):
+        req("/api/upload?path=" + urllib.parse.quote(name), b"x",
+            headers={"X-File-Name": urllib.parse.quote(fn)})
+    jreq("/api/delete", {"paths": [name + "/batch-a.txt", name + "/batch-b.txt"]})
+    tr = jreq("/api/trash")["items"]
+    ids = [t["id"] for t in tr
+           if t.get("orig") in (name + "/batch-a.txt", name + "/batch-b.txt")]
+    check("trash batch ids", len(ids) == 2)
+    jreq("/api/trash/restore", {"ids": ids})
+    back = [e["name"] for e in jreq("/api/list?path=" + urllib.parse.quote(name))["entries"]]
+    check("trash batch restore", "batch-a.txt" in back and "batch-b.txt" in back)
+
     jreq("/api/delete", {"paths": [name]})
     jreq("/api/trash/empty", {})
 

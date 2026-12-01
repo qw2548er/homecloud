@@ -476,7 +476,7 @@ function renderShares() {
       (s.expired ? ' · 已过期' : '');
     return (
       '<div class="row share-row" data-token="' + escapeHtml(s.token) + '">' +
-        '<label class="chk"><input type="checkbox" disabled></label>' +
+        '<label class="chk"></label>' +
         '<div class="name-cell">' + typeIconHtml(s) +
           '<div class="name-main"><span class="name-text">' + escapeHtml(s.name || '未命名') + '</span>' +
           '<span class="name-sub">' + escapeHtml(sub) + '</span></div></div>' +
@@ -1266,6 +1266,9 @@ function renderToolbar() {
   const canDeleteAll = ['all', 'image', 'video', 'doc'].includes(state.view) &&
     state.entries.length > 0 && !(state.me && state.me.readonly);
   $('btnDeleteAll').hidden = !canDeleteAll;
+  const hasSel = state.selected.size > 0 && state.view === 'trash';
+  $('btnRestoreSel').hidden = !hasSel;
+  $('btnPurgeSel').hidden = !hasSel;
   $('btnNewFolder').hidden = state.view !== 'all' || !!state.search || !!(state.me && state.me.readonly);
   $('btnUpload').hidden = isShares || isSys || isTasks || !!(state.me && state.me.readonly);
   const chkWrap = $('checkAll').closest('.chk');
@@ -1925,6 +1928,27 @@ function bindEvents() {
   $('btnUpload').onclick = () => $('filePicker').click();
   $('btnClearTrash').onclick = actionEmptyTrash;
   $('btnDeleteAll').onclick = actionDeleteAllShown;
+  $('btnRestoreSel').onclick = () => actionRestore(null);
+  $('btnPurgeSel').onclick = async () => {
+    const items = state.entries.filter((e) => state.selected.has(e._path));
+    const ids = items.map((e) => e.id).filter(Boolean);
+    if (!ids.length) return toast('先勾选要彻底删除的文件', 'err');
+    const ok = await dialogConfirm({
+      title: '彻底删除选中项？',
+      message: '共 ' + ids.length + ' 项，删除后无法恢复。',
+      okText: '彻底删除', danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api(API + '/trash/purge', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids }),
+      });
+      state.selected.clear();
+      toast('已彻底删除 ' + ids.length + ' 项', 'ok');
+      await load();
+    } catch (e) { toast(e.message, 'err'); }
+  };
   $('btnLogout').onclick = async () => {
     try { await fetch(API + '/logout', { method: 'POST' }); } catch (e) {}
     location.reload();
@@ -2007,7 +2031,9 @@ function bindEvents() {
       actionRestore(item);
       return;
     }
-    if (e.ctrlKey || e.metaKey) {
+    if (state.view === 'trash') {
+      toggleSelect(item._path, !state.selected.has(item._path));
+    } else if (e.ctrlKey || e.metaKey) {
       toggleSelect(item._path, !state.selected.has(item._path));
     } else {
       state.selected = new Set([item._path]);
