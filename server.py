@@ -19,14 +19,18 @@ import html
 import json
 import mimetypes
 import os
+import platform
 import re
 import shutil
+import signal
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import urllib.parse
+import urllib.request
 import uuid
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,7 +40,15 @@ STATIC_DIR = os.path.join(APP_DIR, "static")
 TRASH = ".trash"
 SHARES_FILE = ".shares.json"
 CHUNK = 1 << 20
-VERSION = "1.2.0"
+VERSION = "1.3.0"
+
+SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
+SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
+TUNNEL_PID_FILE = os.path.join(SETTINGS_DIR, "tunnel.pid")
+DAEMON_PID_FILE = os.path.join(SETTINGS_DIR, "daemon.pid")
+DAEMON_LOG = os.path.join(SETTINGS_DIR, "daemon.log")
+AUTOSTART_MARK_BEGIN = "# >>> homecloud autostart >>>"
+AUTOSTART_MARK_END = "# <<< homecloud autostart <<<"
 
 IMAGE_EXT = {"png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif", "heic", "jfif"}
 VIDEO_EXT = {"mp4", "mkv", "avi", "mov", "webm", "m4v", "ts", "flv", "wmv", "mpg", "mpeg", "3gp"}
@@ -58,6 +70,400 @@ MIME_OVERRIDE = {
     ".html": "text/html; charset=utf-8",
     ".svg": "image/svg+xml",
 }
+
+
+# ---------------- 设置 / 自启 / 内网穿透 ----------------
+def default_settings():
+    return {"autostart": False, "tunnel": {"enabled": False}, "root": "", "port": 8899}
+
+
+def load_settings():
+    try:
+        with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            data = {}
+    except Exception:
+        data = {}
+    base = default_settings()
+    base.update(data)
+    if not isinstance(base.get("tunnel"), dict):
+        base["tunnel"] = {"enabled": False}
+    return base
+
+
+def save_settings(data):
+    os.makedirs(SETTINGS_DIR, exist_ok=True)
+    tmp = SETTINGS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, SETTINGS_FILE)
+
+
+def hook_installed():
+    for path in (os.path.expanduser("~/.profile"), os.path.expanduser("~/.bashrc")):
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                if AUTOSTART_MARK_BEGIN in f.read():
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def _autostart_block(app_dir):
+    hook = os.path.join(app_dir, "scripts", "boot-hook.sh")
+    return ('%s\n[ -x "%s" ] && ( "%s" >/dev/null 2>&1 & ) 2>/dev/null\n%s\n'
+            % (AUTOSTART_MARK_BEGIN, hook, hook, AUTOSTART_MARK_END))
+
+
+def install_hook(app_dir, enabled):
+    block = _autostart_block(app_dir)
+    for path in (os.path.expanduser("~/.profile"), os.path.expanduser("~/.bashrc")):
+        try:
+            try:
+                with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                    text = f.read()
+            except FileNotFoundError:
+                text = ""
+            text = re.sub(
+                r"\n?%s.*?%s\n?" % (re.escape(AUTOSTART_MARK_BEGIN), re.escape(AUTOSTART_MARK_END)),
+                "\n", text, flags=re.S)
+            if enabled:
+                text = text.rstrip("\n") + "\n\n" + block
+            try:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+            except OSError:
+                pass
+        except Exception:
+            pass
+    return hook_installed()
+
+
+def daemon_pid():
+    try:
+        pid = int(open(DAEMON_PID_FILE, "r", encoding="utf-8").read().strip())
+        os.kill(pid, 0)
+        return pid
+    except Exception:
+        return None
+
+
+def start_daemon(app_dir):
+    if daemon_pid():
+        return True
+    os.makedirs(SETTINGS_DIR, exist_ok=True)
+    log = open(DAEMON_LOG, "ab")
+    try:
+        subprocess.Popen(
+            [sys.executable, os.path.join(app_dir, "scripts", "daemon.py")],
+            cwd=app_dir, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+            start_new_session=True, close_fds=True)
+    except Exception:
+        pass
+    finally:
+        try:
+            log.close()
+        except Exception:
+            pass
+    time.sleep(0.8)
+    return bool(daemon_pid())
+
+
+def stop_daemon():
+    pid = daemon_pid()
+    if pid:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+        time.sleep(0.4)
+    try:
+        os.remove(DAEMON_PID_FILE)
+    except OSError:
+        pass
+
+
+def list_addresses():
+    out = []
+    try:
+        for _idx, name in socket.if_nameindex():
+            ip = None
+            try:
+                if platform.system() != "Windows":
+                    import fcntl
+                    import struct
+                    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    r = fcntl.ioctl(s.fileno(), 0x8915, struct.pack("256s", name.encode()[:15]))
+                    ip = socket.inet_ntoa(r[20:24])
+                    s.close()
+            except Exception:
+                ip = None
+            if ip and not ip.startswith("127."):
+                out.append({"iface": name, "ip": ip})
+    except Exception:
+        pass
+    if not out:
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect(("223.5.5.5", 80))
+            ip = s.getsockname()[0]
+            s.close()
+            if ip and not ip.startswith("127."):
+                out.append({"iface": "default", "ip": ip})
+        except Exception:
+            pass
+    for a in out:
+        name = a["iface"].lower()
+        if name.startswith(("wlan", "wl", "eth", "en", "wlp", "enp", "ens")):
+            a["kind"] = "lan"
+        elif name.startswith(("ccmni", "rmnet", "wwan", "rmnet_data")):
+            a["kind"] = "mobile"
+        else:
+            a["kind"] = "other"
+    return out
+
+
+def cloudflared_asset():
+    system = platform.system().lower()
+    machine = platform.machine().lower()
+    if "arm" in machine or "aarch" in machine:
+        arch = "arm64" if machine in ("aarch64", "arm64") else "arm"
+    elif machine in ("x86_64", "amd64"):
+        arch = "amd64"
+    else:
+        arch = "amd64"
+    if system == "windows":
+        return "cloudflared-windows-%s.exe" % arch
+    return "cloudflared-linux-%s" % arch
+
+
+class TunnelManager:
+    """用 Cloudflare 免费快速隧道把 127.0.0.1:port 映射到公网（无需账号）。"""
+
+    def __init__(self, port):
+        self.port = port
+        self.state = "idle"      # idle / starting / running / error
+        self.stage = ""
+        self.url = ""
+        self.error = ""
+        self.started_at = 0
+        self.proc = None
+        self.lock = threading.Lock()
+        self._cleanup_orphan()
+
+    def bin_path(self):
+        env = os.environ.get("HC_CLOUDFLARED_BIN")
+        if env:
+            return env
+        name = "cloudflared.exe" if platform.system() == "Windows" else "cloudflared"
+        return os.path.join(SETTINGS_DIR, "bin", name)
+
+    def _cleanup_orphan(self):
+        try:
+            pid = int(open(TUNNEL_PID_FILE, "r", encoding="utf-8").read().strip())
+            os.kill(pid, signal.SIGTERM)
+        except Exception:
+            pass
+        try:
+            os.remove(TUNNEL_PID_FILE)
+        except OSError:
+            pass
+
+    def status(self):
+        proc = self.proc
+        if proc is not None and self.state == "running" and proc.poll() is not None:
+            self.state = "error"
+            self.error = "隧道进程已经退出"
+            self.url = ""
+        bin_ok = os.path.exists(self.bin_path()) and os.path.getsize(self.bin_path()) > 8 * 1024 * 1024
+        return {
+            "state": self.state, "stage": self.stage, "url": self.url, "error": self.error,
+            "since": self.started_at, "provider": "cloudflared", "installed": bin_ok,
+        }
+
+    def start(self):
+        with self.lock:
+            if self.state in ("starting", "running"):
+                return
+            self.state = "starting"
+            self.stage = "准备中"
+            self.url = ""
+            self.error = ""
+            self.started_at = int(time.time())
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _download(self):
+        os.makedirs(os.path.dirname(self.bin_path()), exist_ok=True)
+        self.stage = "首次使用，下载 cloudflared（约 36MB）"
+        name = cloudflared_asset()
+        urls = [
+            "https://ghfast.top/https://github.com/cloudflare/cloudflared/releases/latest/download/" + name,
+            "https://github.com/cloudflare/cloudflared/releases/latest/download/" + name,
+        ]
+        dest = self.bin_path()
+        part = dest + ".part"
+        last = None
+        for url in urls:
+            try:
+                self._download_range(url, part)
+                os.replace(part, dest)
+                try:
+                    os.chmod(dest, 0o755)
+                except OSError:
+                    pass
+                if os.path.getsize(dest) < 8 * 1024 * 1024:
+                    raise RuntimeError("下载的文件太小")
+                return
+            except Exception as e:
+                last = e
+                continue
+        raise RuntimeError("下载 cloudflared 失败：%s" % last)
+
+    def _download_range(self, url, part):
+        """4MB 分块 + 断点续传 + 重试，网络抖动也能下完。"""
+        chunk_size = 4 * 1024 * 1024
+        total = None
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Range": "bytes=0-0"})
+            with urllib.request.urlopen(req, timeout=45) as r:
+                match = re.search(r"/(\d+)", r.headers.get("Content-Range") or "")
+                if match:
+                    total = int(match.group(1))
+                r.read(1)
+        except Exception:
+            total = None
+        if not total:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=120) as r, open(part, "wb") as f:
+                shutil.copyfileobj(r, f, 1 << 20)
+            return
+        have = os.path.getsize(part) if os.path.exists(part) else 0
+        if have >= total:
+            return
+        with open(part, "ab") as f:
+            while have < total:
+                end = min(have + chunk_size, total) - 1
+                ok = False
+                for attempt in range(8):
+                    try:
+                        req = urllib.request.Request(url, headers={
+                            "User-Agent": "Mozilla/5.0",
+                            "Range": "bytes=%d-%d" % (have, end),
+                        })
+                        with urllib.request.urlopen(req, timeout=45) as r:
+                            data = r.read()
+                        if len(data) != end - have + 1:
+                            raise RuntimeError("分块长度不对")
+                        f.write(data)
+                        f.flush()
+                        have += len(data)
+                        self.stage = "下载 cloudflared %d%%" % int(have * 100 / total)
+                        ok = True
+                        break
+                    except Exception:
+                        time.sleep(1.5 + attempt)
+                if not ok:
+                    raise RuntimeError("分块下载失败（第 %d 字节）" % have)
+
+    def _run(self):
+        try:
+            bin_path = self.bin_path()
+            if (not os.path.exists(bin_path)) or os.path.getsize(bin_path) < 8 * 1024 * 1024:
+                self._download()
+            self.stage = "建立隧道连接"
+            cmd = [self.bin_path(), "tunnel", "--no-autoupdate",
+                   "--url", "http://127.0.0.1:%d" % self.port]
+            self.proc = subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, start_new_session=True,
+                universal_newlines=True, errors="ignore", bufsize=1)
+            try:
+                with open(TUNNEL_PID_FILE, "w", encoding="utf-8") as f:
+                    f.write(str(self.proc.pid))
+            except OSError:
+                pass
+            deadline = time.time() + 90
+            while time.time() < deadline:
+                line = self.proc.stdout.readline()
+                if not line:
+                    if self.proc.poll() is not None:
+                        break
+                    continue
+                m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", line)
+                if m:
+                    self.url = m.group(0)
+                    self.state = "running"
+                    self.stage = "已连接"
+                    break
+            if self.state != "running":
+                raise RuntimeError("启动超时：90 秒内没有拿到公网地址")
+            def drain():
+                try:
+                    for _ in self.proc.stdout:
+                        pass
+                except Exception:
+                    pass
+            threading.Thread(target=drain, daemon=True).start()
+        except Exception as e:
+            self.state = "error"
+            self.stage = ""
+            self.error = str(e)[:400]
+
+    def stop(self):
+        proc = self.proc
+        if proc is not None and proc.poll() is None:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            except Exception:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+        self.proc = None
+        try:
+            os.remove(TUNNEL_PID_FILE)
+        except OSError:
+            pass
+        with self.lock:
+            self.state = "idle"
+            self.stage = ""
+            self.url = ""
+            self.error = ""
+
+
+def system_status(httpd):
+    settings = load_settings()
+    return {
+        "version": VERSION,
+        "uptime": int(time.time() - httpd.started_at),
+        "root": httpd.cloud.root,
+        "port": httpd.server_address[1],
+        "addresses": list_addresses(),
+        "autostart": {
+            "enabled": bool(settings.get("autostart")),
+            "hook_installed": hook_installed(),
+            "daemon_running": daemon_pid() is not None,
+            "platform": platform.system(),
+        },
+        "tunnel": httpd.tunnel.status(),
+        "settings_dir": SETTINGS_DIR,
+    }
+
+
+def set_autostart(httpd, enabled):
+    settings = load_settings()
+    settings["autostart"] = bool(enabled)
+    save_settings(settings)
+    if enabled:
+        install_hook(APP_DIR, True)
+        start_daemon(APP_DIR)
+    else:
+        install_hook(APP_DIR, False)
+        stop_daemon()
+    return hook_installed()
+
 
 
 def now_str():
@@ -793,6 +1199,9 @@ class Handler(BaseHTTPRequestHandler):
             if not self.authorized():
                 return self.need_auth()
 
+            if path == "/api/system":
+                return self.json({"ok": True, "system": system_status(self.server)})
+
             if path == "/api/shares":
                 return self.json({"ok": True, "shares": self.cloud.list_shares(),
                                   "usage": self.cloud.usage()})
@@ -964,6 +1373,26 @@ class Handler(BaseHTTPRequestHandler):
                 return self.handle_upload(q)
             if path == "/api/upload/chunk":
                 return self.handle_upload_chunk(q)
+            if path == "/api/system/autostart":
+                data = self.read_json()
+                set_autostart(self.server, bool(data.get("enabled")))
+                return self.ok(autostart=system_status(self.server)["autostart"])
+            if path == "/api/tunnel":
+                data = self.read_json()
+                action = str(data.get("action") or "")
+                if action == "start":
+                    settings = load_settings()
+                    settings["tunnel"] = {"enabled": True}
+                    save_settings(settings)
+                    self.server.tunnel.start()
+                elif action == "stop":
+                    settings = load_settings()
+                    settings["tunnel"] = {"enabled": False}
+                    save_settings(settings)
+                    self.server.tunnel.stop()
+                else:
+                    raise ValueError("action 不合法")
+                return self.ok(tunnel=self.server.tunnel.status())
             if path == "/api/share":
                 data = self.read_json()
                 rec = self.cloud.create_share(str(data.get("path") or ""), data.get("hours", 0))
@@ -1143,6 +1572,16 @@ def main():
     httpd.cloud = cloud
     httpd.verbose = args.verbose
     httpd.daemon_threads = True
+    httpd.started_at = time.time()
+    httpd.tunnel = TunnelManager(args.port)
+    try:
+        settings = load_settings()
+        settings["root"] = cloud.root
+        settings["port"] = args.port
+        save_settings(settings)
+        tunnel_on = bool(settings.get("tunnel", {}).get("enabled"))
+    except Exception:
+        tunnel_on = False
 
     print("=" * 50)
     print("  我的云盘 HomeCloud 已启动（家庭局域网）")
@@ -1154,8 +1593,13 @@ def main():
     for ip in get_lan_ips():
         print(" 电脑访问 : http://%s:%d" % (ip, args.port))
     print(" 本机访问 : http://127.0.0.1:%d" % args.port)
+    print(" 系统设置 : http://127.0.0.1:%d/#/system （开机自启 / 内网穿透）" % args.port)
+    if tunnel_on:
+        print(" 内网穿透 : 已开启，公网地址见「系统设置」页面")
     print(" 按 Ctrl+C 停止。仅建议在家庭局域网内使用，不要直接暴露到公网。")
     sys.stdout.flush()
+    if tunnel_on:
+        httpd.tunnel.start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

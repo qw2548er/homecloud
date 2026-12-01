@@ -108,6 +108,15 @@ def main():
 
     jreq("/api/delete", {"paths": [name]})
     jreq("/api/trash/empty", {})
+
+    # 系统设置 / 开机自启
+    info = jreq("/api/system")["system"]
+    check("system info", bool(info.get("version")) and "tunnel" in info and "autostart" in info)
+    auto = jreq("/api/system/autostart", {"enabled": True})["autostart"]
+    check("autostart enable", auto.get("hook_installed") is True)
+    auto = jreq("/api/system/autostart", {"enabled": False})["autostart"]
+    check("autostart disable", auto.get("hook_installed") is False)
+
     print("\n全部通过（%d 项）" % ok_count)
 
 

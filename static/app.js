@@ -15,6 +15,8 @@ const state = {
   search: '',
   authRequired: false,
   loading: false,
+  system: null,
+  sysTimer: null,
 };
 
 /* ---------------- 工具 ---------------- */
@@ -56,6 +58,20 @@ function debounce(fn, ms) {
 }
 function downloadUrl(p) { return '/download?path=' + encodeURIComponent(p); }
 function inlineUrl(p) { return '/file?path=' + encodeURIComponent(p); }
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('已复制', 'ok');
+  } catch (e) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); toast('已复制', 'ok'); }
+    catch (err) { toast('复制失败：' + text, 'err'); }
+    ta.remove();
+  }
+}
 
 /* ---------------- API ---------------- */
 async function api(path, opts) {
@@ -93,7 +109,10 @@ async function enterApp() {
   $('app').hidden = false;
   try {
     const h = decodeURIComponent(location.hash.replace(/^#\/?/, ''));
-    if (h) state.path = h;
+    if (h) {
+      if (['system', 'shares', 'trash', 'image', 'video', 'doc'].includes(h)) state.view = h;
+      else state.path = h;
+    }
   } catch (e) {}
   applyViewMode();
   await load();
@@ -114,6 +133,12 @@ async function load() {
       state.entries = (j.entries || []).map((e) => ({ ...e, _path: joinPath(j.path, e.name), _dir: j.path }));
       state.usage = j.usage;
       state.path = j.path || '';
+    } else if (state.view === 'system') {
+      await refreshSystem();
+      const u = await api(API + '/usage');
+      state.usage = u.usage;
+      state.entries = [];
+      j = {};
     } else if (state.view === 'shares') {
       j = await api(API + '/shares');
       state.entries = (j.shares || []).map((s) => ({ ...s, _path: s.path || '', _token: s.token }));
@@ -152,8 +177,20 @@ function sortedEntries() {
 function render() {
   renderNav();
   renderCrumbs();
-  if (state.view === 'shares') renderShares(); else renderList();
-  syncRowSelection();
+  const isSys = state.view === 'system';
+  $('sysPage').hidden = !isSys;
+  if (isSys) {
+    $('fileList').hidden = true;
+    $('tableHead').hidden = true;
+    $('empty').hidden = true;
+    renderSystemView();
+    startSysPoll();
+  } else {
+    $('fileList').hidden = false;
+    stopSysPoll();
+    if (state.view === 'shares') renderShares(); else renderList();
+    syncRowSelection();
+  }
   renderStorage();
   renderStatus();
   renderToolbar();
@@ -176,6 +213,8 @@ function renderCrumbs() {
     html = '<span class="crumb current"><svg style="width:15px;height:15px;margin-right:5px"><use href="#i-trash"/></svg>回收站</span>';
   } else if (state.view === 'shares') {
     html = '<span class="crumb current"><svg style="width:15px;height:15px;margin-right:5px"><use href="#i-share"/></svg>我的分享</span>';
+  } else if (state.view === 'system') {
+    html = '<span class="crumb current"><svg style="width:15px;height:15px;margin-right:5px"><use href="#i-gear"/></svg>系统设置</span>';
   } else if (state.view !== 'all') {
     const names = { image: '图片', video: '视频', doc: '文档' };
     html = '<button class="crumb" data-path="">全部文件</button>' + sep +
@@ -301,6 +340,152 @@ function renderShares() {
   }).join('');
 }
 
+/* ---------------- 系统设置 ---------------- */
+async function refreshSystem() {
+  const j = await api(API + '/system');
+  state.system = j.system;
+  return state.system;
+}
+function startSysPoll() {
+  if (state.sysTimer) return;
+  state.sysTimer = setInterval(async () => {
+    if (state.view !== 'system') return;
+    try {
+      await refreshSystem();
+      renderSystemCards();
+      renderStatus();
+    } catch (e) { /* 轮询失败先忽略，下一轮再试 */ }
+  }, 4000);
+}
+function stopSysPoll() {
+  if (state.sysTimer) {
+    clearInterval(state.sysTimer);
+    state.sysTimer = null;
+  }
+}
+function fmtDuration(s) {
+  s = Math.max(0, Math.floor(s || 0));
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60), sec = s % 60;
+  if (d) return d + ' 天 ' + h + ' 小时';
+  if (h) return h + ' 小时 ' + m + ' 分';
+  if (m) return m + ' 分 ' + sec + ' 秒';
+  return sec + ' 秒';
+}
+function renderSystemView() {
+  if (!state.system) {
+    $('sysPage').innerHTML = '<div class="sys-loading">正在读取系统状态…</div>';
+    return;
+  }
+  renderSystemCards();
+}
+function renderSystemCards() {
+  const sys = state.system;
+  if (!sys) return;
+  const p = $('sysPage');
+  const auto = sys.autostart || {};
+  const tun = sys.tunnel || {};
+  const tunRunning = tun.state === 'running';
+  const tunErr = tun.state === 'error';
+  const addrRows = (sys.addresses || []).map((a) => {
+    const url = 'http://' + a.ip + ':' + sys.port;
+    const kind = a.kind === 'lan' ? '局域网' : (a.kind === 'mobile' ? '流量网（外网进不来）' : '网络');
+    return '<div class="sys-addr"><span class="addr-if">' + escapeHtml(a.iface) + '</span>' +
+      '<span class="addr-kind">' + kind + '</span>' +
+      '<code>' + escapeHtml(url) + '</code>' +
+      '<button class="btn small" data-copy="' + escapeHtml(url) + '">复制</button></div>';
+  }).join('');
+  let tunnelHtml = '';
+  if (tunRunning) {
+    tunnelHtml =
+      '<div class="sys-kv"><span>公网地址</span><code class="tunnel-url">' + escapeHtml(tun.url) + '</code></div>' +
+      '<p class="sys-note">把这个 https 链接发给朋友，在外面也能打开你的云盘。重启服务后地址会变。</p>' +
+      '<div class="sys-actions"><button class="btn" data-copy="' + escapeHtml(tun.url) + '">复制公网链接</button>' +
+      '<button class="btn" id="btnTunnelStop">关闭穿透</button></div>';
+  } else if (tun.state === 'starting') {
+    tunnelHtml =
+      '<p class="sys-note">' + escapeHtml(tun.stage || '正在启动…') +
+      '<br>首次使用会先下载 cloudflared（约 40MB），网慢的话要等几分钟，页面会自动刷新。</p>' +
+      '<div class="sys-actions"><button class="btn" id="btnTunnelStop">取消</button>' +
+      '<button class="btn" id="btnSysRefresh">刷新状态</button></div>';
+  } else {
+    tunnelHtml =
+      '<p class="sys-note">用 Cloudflare 免费快速隧道（trycloudflare.com），<b>不用注册账号</b>，也不需要公网 IP。开启后给你一个 https 公网地址，外面的人也能访问。</p>' +
+      '<p class="sys-note warn">⚠️ 穿透后就是公网可访问了，建议先给云盘加访问密码，也别放敏感文件。</p>' +
+      (tunErr ? '<div class="sys-error">' + escapeHtml(tun.error || '启动失败') + '</div>' : '') +
+      '<div class="sys-actions"><button class="btn primary" id="btnTunnelStart">开启内网穿透</button>' +
+      '<button class="btn" id="btnSysRefresh">刷新状态</button></div>';
+  }
+  p.innerHTML = '<div class="sys-grid">' +
+    '<section class="sys-card"><div class="sys-card-head">服务概览<span class="pill ok">运行中</span></div>' +
+      '<div class="sys-kv"><span>版本</span><b>v' + escapeHtml(sys.version) + '</b></div>' +
+      '<div class="sys-kv"><span>运行时长</span><b>' + escapeHtml(fmtDuration(sys.uptime)) + '</b></div>' +
+      '<div class="sys-kv"><span>存储目录</span><code>' + escapeHtml(sys.root) + '</code></div>' +
+      '<div class="sys-kv"><span>监听端口</span><b>' + sys.port + '</b></div>' +
+      '<div class="sys-subtitle">访问地址</div><div class="sys-addrs">' +
+      (addrRows || '<div class="sys-empty">没检测到可用的网络地址</div>') + '</div>' +
+      '<div class="sys-actions"><button class="btn" id="btnSysRefresh">刷新状态</button></div>' +
+    '</section>' +
+    '<section class="sys-card"><div class="sys-card-head">开机自启<span class="pill ' + (auto.enabled ? 'ok' : 'off') + '">' +
+      (auto.enabled ? '已开启' : '未开启') + '</span></div>' +
+      '<div class="sys-kv"><span>Shell 钩子</span><b>' + (auto.hook_installed ? '已安装' : '未安装') + '</b></div>' +
+      '<div class="sys-kv"><span>守护进程</span><b>' + (auto.daemon_running ? '运行中' : '未运行') + '</b></div>' +
+      '<p class="sys-note">开启后会在 <code>~/.profile</code>、<code>~/.bashrc</code> 放一个启动钩子：DSH 环境里一开终端 / 登录 shell，就自动把云盘和守护进程拉起来；服务挂了守护进程 10 秒内重启它。Android 真·开机还需要在系统设置里允许 DSH App 自启动。</p>' +
+      '<div class="sys-actions"><button class="btn ' + (auto.enabled ? '' : 'primary') + '" id="btnAutoToggle">' +
+      (auto.enabled ? '关闭开机自启' : '开启开机自启') + '</button></div>' +
+    '</section>' +
+    '<section class="sys-card"><div class="sys-card-head">内网穿透<span class="pill ' +
+      (tunRunning ? 'ok' : (tunErr ? 'err' : 'off')) + '">' +
+      (tunRunning ? '已连接' : (tun.state === 'starting' ? '启动中…' : (tunErr ? '出错' : '未开启'))) +
+      '</span></div>' + tunnelHtml + '</section>' +
+    '</div>';
+
+  p.querySelectorAll('[data-copy]').forEach((btn) => {
+    btn.onclick = () => copyText(btn.getAttribute('data-copy'));
+  });
+  const refreshBtn = $('btnSysRefresh');
+  if (refreshBtn) refreshBtn.onclick = async () => {
+    try { await refreshSystem(); renderSystemCards(); } catch (e) { toast(e.message, 'err'); }
+  };
+  const autoBtn = $('btnAutoToggle');
+  if (autoBtn) autoBtn.onclick = async () => {
+    autoBtn.disabled = true;
+    try {
+      await api(API + '/system/autostart', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: !auto.enabled }),
+      });
+      await refreshSystem();
+      renderSystemCards();
+      toast(auto.enabled ? '已关闭开机自启' : '已开启开机自启', 'ok');
+    } catch (e) { toast(e.message, 'err'); autoBtn.disabled = false; }
+  };
+  const startBtn = $('btnTunnelStart');
+  if (startBtn) startBtn.onclick = async () => {
+    try {
+      await api(API + '/tunnel', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'start' }),
+      });
+      await refreshSystem();
+      renderSystemCards();
+      toast('正在启动内网穿透…', 'ok');
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  const stopBtn = $('btnTunnelStop');
+  if (stopBtn) stopBtn.onclick = async () => {
+    try {
+      await api(API + '/tunnel', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'stop' }),
+      });
+      await refreshSystem();
+      renderSystemCards();
+      toast('已关闭内网穿透', 'ok');
+    } catch (e) { toast(e.message, 'err'); }
+  };
+}
+
 function renderStorage() {
   const u = state.usage || {};
   const total = u.total || 0, free = u.free || 0, used = u.used || 0;
@@ -318,7 +503,10 @@ function renderStatus() {
   const files = items.filter((e) => !e.is_dir);
   const bytes = files.reduce((s, e) => s + (e.size || 0), 0);
   let left = '';
-  if (state.view === 'shares') {
+  if (state.view === 'system') {
+    const sys = state.system;
+    left = sys ? ('我的云盘 v' + sys.version + ' · 端口 ' + sys.port) : '系统设置';
+  } else if (state.view === 'shares') {
     left = '共 ' + items.length + ' 个分享链接';
   } else if (state.view === 'trash') {
     left = '回收站 ' + items.length + ' 项 · 占用 ' + fmtSize(bytes);
@@ -333,15 +521,17 @@ function renderStatus() {
 function renderToolbar() {
   const n = sortedEntries().length;
   const isShares = state.view === 'shares';
-  $('countText').textContent = state.search ? ('搜索结果 · ' + n + ' 项')
-    : (isShares ? ('共 ' + n + ' 个分享链接')
-      : (state.view === 'trash' ? ('回收站 · ' + n + ' 项') : ('共 ' + n + ' 项')));
+  const isSys = state.view === 'system';
+  $('countText').textContent = isSys ? '系统设置'
+    : (state.search ? ('搜索结果 · ' + n + ' 项')
+      : (isShares ? ('共 ' + n + ' 个分享链接')
+        : (state.view === 'trash' ? ('回收站 · ' + n + ' 项') : ('共 ' + n + ' 项'))));
   $('btnClearTrash').hidden = state.view !== 'trash';
   $('btnNewFolder').hidden = state.view !== 'all' || !!state.search;
-  $('btnUpload').hidden = isShares;
+  $('btnUpload').hidden = isShares || isSys;
   const chkWrap = $('checkAll').closest('.chk');
-  if (chkWrap) chkWrap.hidden = isShares;
-  $('viewToggle').hidden = isShares;
+  if (chkWrap) chkWrap.hidden = isShares || isSys;
+  $('viewToggle').hidden = isShares || isSys;
   const th = $('tableHead');
   if (th) {
     const cs = th.querySelector('.col-size');
@@ -905,6 +1095,7 @@ function bindEvents() {
       state.search = '';
       $('searchInput').value = '';
       state.selected.clear();
+      try { history.replaceState(null, '', '/#/' + state.view); } catch (e) {}
       load();
     };
   });

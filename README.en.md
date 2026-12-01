@@ -51,6 +51,9 @@ elsewhere. Add a password with `python3 server.py --password secret`.
 - Collections for images / videos / documents, global search, copy download link
 - **Share links**: create a no-login download page for any file or folder,
   with 1 day / 7 days / 30 days / permanent expiry, revokable at any time
+- **System settings page**: service overview, access addresses, auto-start, public tunnel
+- **Auto start**: login-shell hook + watchdog daemon that restarts the server if it dies
+- **Public tunnel**: free Cloudflare Quick Tunnel — no account, no public IP, get an https URL
 - Optional access password; responsive on mobile browsers
 
 ## Run with Docker / NAS
@@ -70,6 +73,18 @@ python3 tools/backup_photos.py --src /sdcard/DCIM/Camera --dest /sdcard/我的�
 
 Copies new photos/videos into a cloud folder with SHA1 dedupe. Use `--dry-run` first.
 Schedule it with cron / Task Scheduler if you want automatic backups.
+
+## Auto start & public tunnel
+
+Open **系统设置 (System settings)** in the sidebar:
+
+- **Auto start**: installs a login-shell hook (`~/.profile`, `~/.bashrc`) and starts
+  `scripts/daemon.py`, which restarts the server within ~10s if it dies. Enabling the
+  DSH app to auto-start is still needed for a real boot-time start on Android.
+- **Public tunnel**: one click starts a free Cloudflare Quick Tunnel
+  (`https://*.trycloudflare.com`) — no account or public IP required. First use downloads
+  `cloudflared` (~40 MB). The URL changes after a restart, and you should set an access
+  password before exposing the drive publicly.
 
 ## Notes
 

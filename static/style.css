@@ -324,6 +324,46 @@ a{color:inherit;text-decoration:none}
 .login-btn{width:100%;margin-top:14px;height:42px;justify-content:center}
 .login-err{color:var(--danger);font-size:12.5px;margin-top:10px;min-height:16px}
 
+/* ---------- 系统设置 ---------- */
+.sys-page{flex:1;min-height:0;overflow:auto;padding:22px 24px;background:#f7f9fd}
+.sys-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;max-width:1120px}
+.sys-card{background:#fff;border:1px solid #e8eef7;border-radius:14px;padding:18px 20px 16px;
+  box-shadow:0 6px 20px rgba(20,40,80,.05)}
+.sys-card-head{display:flex;align-items:center;justify-content:space-between;font-size:15px;
+  font-weight:600;margin-bottom:12px;color:#22314a}
+.pill{font-size:11px;padding:2px 9px;border-radius:20px;font-weight:500;white-space:nowrap}
+.pill.ok{background:#e7f8ee;color:#128a4d}
+.pill.off{background:#eef2f8;color:#8391a7}
+.pill.err{background:#fdeaea;color:#c23c3c}
+.sys-kv{display:flex;gap:12px;align-items:flex-start;padding:5px 0;font-size:13px;color:#4a5c75}
+.sys-kv>span{color:#8b99ad;flex:none;min-width:64px}
+.sys-kv>b{font-weight:500;color:#26364c}
+.sys-kv code{background:#f4f7fc;padding:2px 8px;border-radius:6px;font-size:12px;
+  word-break:break-all;color:#3b5470;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+.sys-kv code.tunnel-url{color:#2563eb}
+.sys-subtitle{font-size:12px;color:#8b99ad;margin:14px 0 6px}
+.sys-addrs{display:flex;flex-direction:column;gap:8px}
+.sys-addr{display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:#f8fafd;
+  border:1px solid #edf2f9;border-radius:9px;padding:8px 10px;font-size:12px}
+.sys-addr .addr-if{color:#8b99ad;font-family:ui-monospace,monospace;font-size:11px}
+.sys-addr .addr-kind{font-size:11px;color:#a0aec2}
+.sys-addr code{color:#2b4a72;font-family:ui-monospace,monospace}
+.sys-addr .btn{margin-left:auto}
+.sys-note{font-size:12px;color:#8b99ad;line-height:1.75;margin:10px 0 0}
+.sys-note.warn{color:#b4690e;background:#fdf6e7;border-radius:8px;padding:8px 10px}
+.sys-note code{background:#eef3fa;border-radius:4px;padding:0 4px;font-size:11.5px}
+.sys-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
+.sys-actions .btn{height:34px}
+.sys-error{margin-top:10px;background:#fdeaea;color:#c23c3c;font-size:12px;border-radius:8px;
+  padding:8px 10px;word-break:break-all;line-height:1.6}
+.sys-loading{color:#8b99ad;padding:40px;text-align:center;font-size:13px}
+.sys-empty{color:#a0aec2;font-size:12px}
+.btn.small{height:28px;padding:0 10px;font-size:12px}
+@media (max-width: 700px){
+  .sys-page{padding:14px}
+  .sys-grid{grid-template-columns:1fr}
+}
+
 /* ---------- 响应式 ---------- */
 @media (max-width: 980px){
   .app{grid-template-columns:74px minmax(0,1fr)}
