@@ -17,6 +17,10 @@ const state = {
   loading: false,
   system: null,
   sysTimer: null,
+  ping: null,
+  me: null,
+  usersData: null,
+  photoData: null,
 };
 
 /* ---------------- 工具 ---------------- */
@@ -88,6 +92,7 @@ async function boot() {
   try {
     const r = await fetch(API + '/ping');
     const p = await r.json();
+    state.ping = p;
     document.title = p.name || '我的云盘';
     $('loginTitle').textContent = p.name || '我的云盘';
     if (p.auth_required) { showLogin(); return; }
@@ -101,7 +106,17 @@ function showLogin() {
   $('app').hidden = true;
   $('boot').hidden = true;
   $('login').hidden = false;
-  setTimeout(() => { try { $('loginPwd').focus(); } catch (e) {} }, 50);
+  const multi = !!(state.ping && state.ping.multi_user);
+  const userInput = $('loginUser');
+  if (userInput) {
+    userInput.style.display = multi ? '' : 'none';
+    userInput.value = '';
+  }
+  const sub = $('loginSub');
+  if (sub) sub.textContent = multi ? '请输入用户名和密码（管理员用户名填 admin）' : '请输入访问密码';
+  setTimeout(() => {
+    try { (multi && $('loginUser') ? $('loginUser') : $('loginPwd')).focus(); } catch (e) {}
+  }, 50);
 }
 async function enterApp() {
   $('login').hidden = true;
@@ -114,6 +129,10 @@ async function enterApp() {
       else state.path = h;
     }
   } catch (e) {}
+  try {
+    const me = await api(API + '/me');
+    state.me = me.me;
+  } catch (e) { state.me = null; }
   applyViewMode();
   await load();
 }
@@ -198,7 +217,13 @@ function render() {
 
 function renderNav() {
   document.querySelectorAll('.nav-item').forEach((b) => {
-    b.classList.toggle('active', b.getAttribute('data-view') === state.view);
+    const view = b.getAttribute('data-view');
+    if (view === 'system' && state.me && !state.me.admin) {
+      b.hidden = true;
+      return;
+    }
+    b.hidden = false;
+    b.classList.toggle('active', view === state.view);
   });
 }
 
@@ -344,6 +369,8 @@ function renderShares() {
 async function refreshSystem() {
   const j = await api(API + '/system');
   state.system = j.system;
+  try { state.usersData = await api(API + '/users'); } catch (e) { state.usersData = null; }
+  try { state.photoData = (await api(API + '/photo')).photo; } catch (e) { state.photoData = null; }
   return state.system;
 }
 function startSysPoll() {
@@ -386,6 +413,8 @@ function renderSystemCards() {
   const auto = sys.autostart || {};
   const tun = sys.tunnel || {};
   const authInfo = sys.auth || {};
+  const usersInfo = state.usersData || { users: [], multi_user: false, admin_password: false };
+  const photoInfo = state.photoData || {};
   const lan = (sys.addresses || []).find((a) => a.kind === 'lan');
   let davShown, davReal;
   if (lan) {
@@ -467,6 +496,30 @@ function renderSystemCards() {
       'Windows 映射前需要允许 HTTP 基本认证（见 README 说明），macOS / 安卓文件管理器直接加即可。</p>' +
       '<div class="sys-actions"><button class="btn" data-copy="' + escapeHtml(davReal) + '">复制 WebDAV 地址</button></div>' +
       '</section>' +
+    '<section class="sys-card"><div class="sys-card-head">多用户<span class="pill ' +
+      (usersInfo.multi_user ? 'ok' : 'off') + '">' + (usersInfo.multi_user ? '已开启' : '未开启') + '</span></div>' +
+      '<div class="sys-kv"><span>管理员密码</span><b>' +
+      (usersInfo.admin_password ? '已设置' : '未设置（请先设置访问密码）') + '</b></div>' +
+      renderUserRows(usersInfo) +
+      '<p class="sys-note">普通用户登录后只看得到自己的目录，可设只读。管理员用用户名 <code>admin</code> + 访问密码登录，能管理全部文件。</p>' +
+      '<div class="sys-actions"><button class="btn primary" id="btnAddUser">添加用户</button></div>' +
+      '</section>' +
+    '<section class="sys-card"><div class="sys-card-head">相册自动备份<span class="pill ' +
+      (photoInfo.enabled ? 'ok' : 'off') + '">' + (photoInfo.enabled ? '已开启' : '未开启') + '</span></div>' +
+      '<div class="sys-kv"><span>上次结果</span><span>' + escapeHtml(photoInfo.last_result || '还没跑过') + '</span></div>' +
+      '<p class="sys-note">按间隔把手机相册（或指定目录）增量备份进云盘，重复照片按 SHA1 自动跳过。需要云盘服务在跑。</p>' +
+      '<div class="sys-actions" style="align-items:center">' +
+      '<input class="sys-input" id="photoSrc" placeholder="来源目录，如 /sdcard/DCIM/Camera" value="' + escapeHtml(photoInfo.src || '') + '">' +
+      '<input class="sys-input" id="photoDest" placeholder="存到云盘的目录名" value="' + escapeHtml(photoInfo.dest || '') + '">' +
+      '<select class="sys-input" id="photoInterval" style="min-width:100px;flex:none">' +
+      [15, 30, 60, 180, 360, 720].map((m) => '<option value="' + m + '"' +
+        ((Number(photoInfo.interval_minutes) === m) ? ' selected' : '') + '>' + m + ' 分钟</option>').join('') +
+      '</select>' +
+      '<button class="btn" id="btnPhotoSave">保存</button>' +
+      '<button class="btn ' + (photoInfo.enabled ? '' : 'primary') + '" id="btnPhotoToggle">' +
+      (photoInfo.enabled ? '关闭自动备份' : '开启自动备份') + '</button>' +
+      '<button class="btn" id="btnPhotoRun">立即备份</button>' +
+      '</div></section>' +
     '</div>';
 
   p.querySelectorAll('[data-copy]').forEach((btn) => {
@@ -517,6 +570,103 @@ function renderSystemCards() {
   if (setPwdBtn) setPwdBtn.onclick = () => actionSetPassword(!!authInfo.enabled);
   const rmPwdBtn = $('btnRemovePwd');
   if (rmPwdBtn) rmPwdBtn.onclick = actionRemovePassword;
+  const addUserBtn = $('btnAddUser');
+  if (addUserBtn) addUserBtn.onclick = actionAddUser;
+  p.querySelectorAll('[data-del-user]').forEach((btn) => {
+    btn.onclick = () => actionDeleteUser(btn.getAttribute('data-del-user'));
+  });
+  const photoSave = $('btnPhotoSave');
+  if (photoSave) photoSave.onclick = () => photoAction('save');
+  const photoToggle = $('btnPhotoToggle');
+  if (photoToggle) photoToggle.onclick = () => photoAction(photoInfo.enabled ? 'disable' : 'enable');
+  const photoRun = $('btnPhotoRun');
+  if (photoRun) photoRun.onclick = () => photoAction('run');
+}
+
+function renderUserRows(usersInfo) {
+  const list = usersInfo.users || [];
+  if (!list.length) return '<div class="sys-note">还没有普通用户</div>';
+  return '<div class="user-list">' + list.map((u) =>
+    '<div class="user-row"><span class="user-name">' + escapeHtml(u.name) + '</span>' +
+    '<span class="user-root">目录：' + escapeHtml(u.root) + (u.readonly ? ' · 只读' : '') + '</span>' +
+    '<button class="icon-btn" data-del-user="' + escapeHtml(u.name) + '" title="删除用户">' +
+    '<svg><use href="#i-trash"/></svg></button></div>').join('') + '</div>';
+}
+
+function actionAddUser() {
+  const d = $('dialog');
+  d.innerHTML =
+    '<h3>添加用户</h3>' +
+    '<p>普通用户登录后只能看到自己的目录。需要先设置管理员密码（访问密码）。</p>' +
+    '<input type="text" id="newUserName" placeholder="用户名">' +
+    '<input type="password" id="newUserPwd" placeholder="密码（至少 4 位）" style="margin-top:10px">' +
+    '<input type="text" id="newUserRoot" placeholder="目录名（留空默认用用户名）" style="margin-top:10px">' +
+    '<label class="chk-line"><input type="checkbox" id="newUserRo"> 只读账号（只能看和下载）</label>' +
+    '<div class="dialog-actions"><button class="btn" id="dlgCancel">取消</button>' +
+    '<button class="btn primary" id="dlgOk">添加</button></div>';
+  $('overlay').hidden = false;
+  $('dlgCancel').onclick = closeDialog;
+  $('dlgOk').onclick = async () => {
+    try {
+      await api(API + '/users', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'add',
+          name: $('newUserName').value.trim(),
+          password: $('newUserPwd').value,
+          root: $('newUserRoot').value.trim(),
+          readonly: $('newUserRo').checked,
+        }),
+      });
+      closeDialog();
+      toast('用户已添加', 'ok');
+      await refreshSystem();
+      renderSystemCards();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+}
+
+async function actionDeleteUser(name) {
+  const ok = await dialogConfirm({
+    title: '删除用户「' + name + '」？',
+    message: '该用户的登录会立即失效，文件会保留在对应目录里。',
+    okText: '删除', danger: true,
+  });
+  if (!ok) return;
+  try {
+    await api(API + '/users', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'delete', name }),
+    });
+    toast('已删除用户', 'ok');
+    await refreshSystem();
+    renderSystemCards();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function photoAction(action) {
+  const body = { action };
+  const srcEl = $('photoSrc');
+  const destEl = $('photoDest');
+  const intervalEl = $('photoInterval');
+  if (srcEl) body.src = srcEl.value.trim();
+  if (destEl) body.dest = destEl.value.trim();
+  if (intervalEl) body.interval_minutes = Number(intervalEl.value);
+  try {
+    const j = await api(API + '/photo', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    state.photoData = j.photo;
+    toast(action === 'run' ? '已开始备份，稍后看结果' : '已保存', 'ok');
+    await refreshSystem();
+    renderSystemCards();
+    if (action === 'run') {
+      setTimeout(async () => {
+        try { await refreshSystem(); renderSystemCards(); } catch (e) {}
+      }, 5000);
+    }
+  } catch (e) { toast(e.message, 'err'); }
 }
 
 function actionSetPassword(hasPassword) {
@@ -614,8 +764,8 @@ function renderToolbar() {
       : (isShares ? ('共 ' + n + ' 个分享链接')
         : (state.view === 'trash' ? ('回收站 · ' + n + ' 项') : ('共 ' + n + ' 项'))));
   $('btnClearTrash').hidden = state.view !== 'trash';
-  $('btnNewFolder').hidden = state.view !== 'all' || !!state.search;
-  $('btnUpload').hidden = isShares || isSys;
+  $('btnNewFolder').hidden = state.view !== 'all' || !!state.search || !!(state.me && state.me.readonly);
+  $('btnUpload').hidden = isShares || isSys || !!(state.me && state.me.readonly);
   const chkWrap = $('checkAll').closest('.chk');
   if (chkWrap) chkWrap.hidden = isShares || isSys;
   $('viewToggle').hidden = isShares || isSys;
@@ -1384,17 +1534,19 @@ function bindEvents() {
 /* ---------------- 登录 ---------------- */
 $('loginForm').addEventListener('submit', async (e) => {
   e.preventDefault();
+  const userEl = $('loginUser');
+  const uname = (userEl && userEl.style.display !== 'none') ? userEl.value.trim() : '';
   const pwd = $('loginPwd').value;
   $('loginErr').textContent = '';
   try {
     const r = await fetch(API + '/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password: pwd }),
+      body: JSON.stringify({ username: uname, password: pwd }),
     });
     const j = await r.json();
     if (r.ok && j.ok) { await enterApp(); }
-    else { $('loginErr').textContent = (j && j.error) || '密码不对'; }
+    else { $('loginErr').textContent = (j && j.error) || '用户名或密码不对'; }
   } catch (err) {
     $('loginErr').textContent = '连不上服务';
   }

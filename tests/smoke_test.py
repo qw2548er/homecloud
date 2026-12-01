@@ -158,6 +158,54 @@ def main():
     check("password remove", j.get("auth", {}).get("enabled") is False)
     check("password removed", req("/api/list?path=")[0] == 200)
 
+    # 多用户
+    check("me endpoint", "me" in jreq("/api/me"))
+    jreq("/api/auth/password", {"action": "set", "password": "admin1234"})
+    add_req = urllib.request.Request(
+        BASE + "/api/login", data=json.dumps({"username": "", "password": "admin1234"}).encode(),
+        method="POST", headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(add_req, timeout=10) as r:
+        admin_cookie = (r.headers.get("Set-Cookie") or "").split("hc_auth=")[1].split(";")[0]
+    admin_headers = {"Cookie": "hc_auth=" + admin_cookie,
+                     "Content-Type": "application/json"}
+    u = jreq("/api/users", {"action": "add", "name": "bob", "password": "bob1234",
+                            "root": "bobdir", "readonly": False}, headers=admin_headers)
+    check("user add", u.get("user", {}).get("name") == "bob")
+    bob_login = urllib.request.Request(
+        BASE + "/api/login", data=json.dumps({"username": "bob", "password": "bob1234"}).encode(),
+        method="POST", headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(bob_login, timeout=10) as r:
+        bob_cookie = (r.headers.get("Set-Cookie") or "").split("hc_auth=")[1].split(";")[0]
+    bob_headers = {"Cookie": "hc_auth=" + bob_cookie}
+    check("user login", req("/api/list?path=", headers=bob_headers)[0] == 200)
+    try:
+        req("/api/system", headers=bob_headers)
+        check("user forbidden system", False)
+    except urllib.error.HTTPError as e:
+        check("user forbidden system", e.code == 403)
+    jreq("/api/users", {"action": "delete", "name": "bob"}, headers=admin_headers)
+    jreq("/api/delete", {"paths": ["bobdir"]}, headers=admin_headers)
+    jreq("/api/trash/empty", {}, headers=admin_headers)
+    check("user delete", all(x["name"] != "bob" for x in jreq("/api/users", headers=admin_headers)["users"]))
+    jreq("/api/auth/password", {"action": "remove"},
+         headers={"Cookie": "hc_auth=" + admin_cookie, "Content-Type": "application/json"})
+
+    # 相册自动备份
+    photo = jreq("/api/photo")["photo"]
+    check("photo status", "enabled" in photo and "src" in photo)
+    jreq("/api/photo", {"action": "save", "src": "/tmp/definitely-not-exist",
+                        "dest": "photo-test", "interval_minutes": 30})
+    jreq("/api/photo", {"action": "run"})
+    result = ""
+    for _ in range(20):
+        time.sleep(0.5)
+        result = (jreq("/api/photo")["photo"] or {}).get("last_result") or ""
+        if result:
+            break
+    check("photo run", "不存在" in result or "失败" in result)
+    jreq("/api/photo", {"action": "disable"})
+    check("photo disable", jreq("/api/photo")["photo"]["enabled"] is False)
+
     print("\n全部通过（%d 项）" % ok_count)
 
 

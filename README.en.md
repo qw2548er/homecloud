@@ -55,6 +55,8 @@ elsewhere. Add a password with `python3 server.py --password secret`.
 - **Auto start**: login-shell hook + watchdog daemon that restarts the server if it dies
 - **Public tunnel**: free Cloudflare Quick Tunnel — no account, no public IP, get an https URL
 - **Access password**: set / change / remove it from System settings; used by the web UI and WebDAV
+- **Multi-user**: add regular accounts with their own directories and optional read-only mode
+- **Photo auto-backup**: configure source dir and interval in System settings; incremental with SHA1 dedupe
 - **WebDAV**: `/webdav` endpoint, mount the drive in macOS Finder / Windows / Android file managers
 - Responsive on mobile browsers
 
@@ -86,7 +88,8 @@ Open **系统设置 (System settings)** in the sidebar:
 - **Public tunnel**: one click starts a free Cloudflare Quick Tunnel
   (`https://*.trycloudflare.com`) — no account or public IP required. First use downloads
   `cloudflared` (~40 MB). The URL changes after a restart, and you should set an access
-  password before exposing the drive publicly.
+  password before exposing the drive publicly. Quick tunnels are rate-limited per egress IP
+  (HTTP 429) — wait a few minutes and retry, and prefer Wi-Fi over shared mobile NAT.
 
 ## Notes
 

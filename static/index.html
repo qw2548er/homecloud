@@ -155,7 +155,8 @@
   <form class="login-card" id="loginForm">
     <div class="login-logo"><svg><use href="#i-cloud"/></svg></div>
     <h1 id="loginTitle">我的云盘</h1>
-    <p class="login-sub">请输入访问口令</p>
+    <p class="login-sub" id="loginSub">请输入访问密码</p>
+    <input type="text" id="loginUser" placeholder="用户名（管理员留空或填 admin）" style="display:none">
     <input type="password" id="loginPwd" placeholder="访问口令" autocomplete="current-password">
     <button type="submit" class="btn primary login-btn">进入云盘</button>
     <div class="login-err" id="loginErr"></div>

@@ -43,7 +43,7 @@ STATIC_DIR = os.path.join(APP_DIR, "static")
 TRASH = ".trash"
 SHARES_FILE = ".shares.json"
 CHUNK = 1 << 20
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -465,7 +465,8 @@ def system_status(httpd):
             "platform": platform.system(),
         },
         "tunnel": httpd.tunnel.status(),
-        "auth": {"enabled": bool(httpd.cloud.auth and httpd.cloud.auth.enabled())},
+        "auth": {"enabled": bool(httpd.cloud.auth and httpd.cloud.auth.enabled()),
+                 "multi_user": bool(httpd.cloud.auth and httpd.cloud.auth.multi_user())},
         "settings_dir": SETTINGS_DIR,
     }
 
@@ -484,7 +485,9 @@ def set_autostart(httpd, enabled):
 
 
 class AuthManager:
-    """访问密码：PBKDF2 存哈希，登录会话持久化在 settings.json。"""
+    """访问密码 + 多用户：PBKDF2 存哈希，登录会话持久化在 settings.json。"""
+
+    ADMIN = "_owner"
 
     def __init__(self, settings):
         self.settings = settings
@@ -492,16 +495,32 @@ class AuthManager:
         if not isinstance(auth, dict):
             auth = {}
             settings["auth"] = auth
-        self.sessions = set(auth.get("sessions") or [])
+        raw = auth.get("sessions")
+        self.sessions = {}
+        if isinstance(raw, list):
+            for token in raw:
+                self.sessions[token] = self.ADMIN
+        elif isinstance(raw, dict):
+            self.sessions = {str(k): str(v) for k, v in raw.items()}
+        users = settings.setdefault("users", {})
+        if not isinstance(users, dict):
+            settings["users"] = users = {}
+        self.users = users
         self._lock = threading.Lock()
 
     def _save(self):
         auth = self.settings.setdefault("auth", {})
-        auth["sessions"] = sorted(self.sessions)[:40]
+        auth["sessions"] = dict(list(self.sessions.items())[-80:])
         save_settings(self.settings)
 
     def enabled(self):
+        return self.enabled_owner() or bool(self.users)
+
+    def enabled_owner(self):
         return bool(self.settings.get("auth", {}).get("hash"))
+
+    def multi_user(self):
+        return bool(self.users)
 
     def set_password(self, password):
         auth = self.settings.setdefault("auth", {})
@@ -513,10 +532,10 @@ class AuthManager:
             auth.pop("hash", None)
             auth.pop("salt", None)
         with self._lock:
-            self.sessions.clear()
+            self.sessions = {k: v for k, v in self.sessions.items() if v != self.ADMIN}
         self._save()
 
-    def verify(self, password):
+    def verify_owner(self, password):
         auth = self.settings.get("auth", {})
         if not auth.get("hash"):
             return True
@@ -526,12 +545,67 @@ class AuthManager:
         except Exception:
             return False
 
-    def issue_session(self):
+    def add_user(self, name, password, root, readonly=False):
+        name = (name or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_\-\u4e00-\u9fa5]{1,24}", name):
+            raise ValueError("用户名只能用 1-24 位中英文/数字/_/-")
+        if name in self.users or name in ("admin", "管理员", self.ADMIN):
+            raise ValueError("用户名已存在")
+        if len(password or "") < 4:
+            raise ValueError("密码至少 4 位")
+        root = (root or "").strip().strip("/")
+        if any(part in ("..", ".") for part in root.split("/") if part):
+            raise ValueError("目录名不合法")
+        salt = secrets.token_hex(16)
+        self.users[name] = {
+            "name": name, "salt": salt, "hash": _hash_password(password, salt),
+            "root": root or name, "readonly": bool(readonly),
+            "created_at": int(time.time()),
+        }
+        self._save()
+        return self.users[name]
+
+    def delete_user(self, name):
+        if name not in self.users:
+            raise ValueError("用户不存在")
+        self.users.pop(name, None)
+        with self._lock:
+            self.sessions = {k: v for k, v in self.sessions.items() if v != name}
+        self._save()
+
+    def verify_user(self, name, password):
+        user = self.users.get(name)
+        if not user:
+            return False
+        try:
+            return hmac.compare_digest(_hash_password(password or "", user.get("salt") or ""),
+                                       user.get("hash", ""))
+        except Exception:
+            return False
+
+    def login(self, username, password):
+        if not self.enabled():
+            return None
+        username = (username or "").strip()
+        if username in ("", "admin", "管理员", self.ADMIN):
+            return self._issue(self.ADMIN) if self.verify_owner(password) else None
+        return self._issue(username) if self.verify_user(username, password) else None
+
+    def _issue(self, account):
         token = secrets.token_hex(24)
         with self._lock:
-            self.sessions.add(token)
+            self.sessions[token] = account
         self._save()
         return token
+
+    def issue_admin_session(self):
+        return self._issue(self.ADMIN)
+
+    def account_for(self, token):
+        if not self.enabled():
+            return self.ADMIN
+        with self._lock:
+            return self.sessions.get(token or "")
 
     def valid(self, token):
         if not self.enabled():
@@ -541,8 +615,31 @@ class AuthManager:
 
     def revoke(self, token):
         with self._lock:
-            self.sessions.discard(token)
+            self.sessions.pop(token, None)
         self._save()
+
+    def scope_root(self, account):
+        if account in (None, self.ADMIN):
+            return ""
+        user = self.users.get(account) or {}
+        return user.get("root") or account
+
+    def readonly(self, account):
+        if account in (None, self.ADMIN):
+            return False
+        return bool((self.users.get(account) or {}).get("readonly"))
+
+    def is_admin(self, account):
+        return account in (None, self.ADMIN)
+
+    def list_users(self):
+        out = []
+        for name, user in self.users.items():
+            out.append({"name": name, "root": user.get("root") or name,
+                        "readonly": bool(user.get("readonly")),
+                        "created_at": user.get("created_at", 0)})
+        out.sort(key=lambda item: item["created_at"])
+        return out
 
 
 def _hash_password(password, salt_hex):
@@ -551,6 +648,102 @@ def _hash_password(password, salt_hex):
     except ValueError:
         salt = b""
     return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 120000).hex()
+
+
+def photo_backup_defaults():
+    return {"enabled": False, "src": "/sdcard/DCIM/Camera", "dest": "手机相册",
+            "interval_minutes": 60, "last_run": 0, "last_result": "", "running": False}
+
+
+def photo_backup_settings():
+    settings = load_settings()
+    photo = settings.get("photo") or {}
+    merged = photo_backup_defaults()
+    if isinstance(photo, dict):
+        merged.update(photo)
+    return settings, merged
+
+
+def photo_backup_status():
+    _settings, photo = photo_backup_settings()
+    return {key: photo.get(key) for key in ("enabled", "src", "dest",
+                                            "interval_minutes", "last_run",
+                                            "last_result", "running")}
+
+
+_photo_lock = threading.Lock()
+
+
+def photo_backup_run(cloud):
+    with _photo_lock:
+        settings, photo = photo_backup_settings()
+        if photo.get("running"):
+            return photo
+        photo["running"] = True
+        settings["photo"] = photo
+        save_settings(settings)
+        try:
+            src = photo.get("src") or ""
+            dest = os.path.join(cloud._root, photo.get("dest") or "手机相册")
+            script = os.path.join(APP_DIR, "tools", "backup_photos.py")
+            if not src or not os.path.isdir(src):
+                result = "来源目录不存在：%s" % src
+            else:
+                proc = subprocess.run([sys.executable, script, "--src", src, "--dest", dest],
+                                      capture_output=True, text=True, timeout=1800)
+                lines = (proc.stdout or "").strip().splitlines()
+                result = lines[-1] if lines else ("备份脚本退出码 %d" % proc.returncode)
+        except Exception as e:
+            result = ("备份失败：%r" % (e,))[:300]
+        settings, photo = photo_backup_settings()
+        photo["running"] = False
+        photo["last_run"] = int(time.time())
+        photo["last_result"] = str(result)[:300]
+        settings["photo"] = photo
+        save_settings(settings)
+        return photo
+
+
+def photo_backup_loop(cloud):
+    while True:
+        try:
+            _settings, photo = photo_backup_settings()
+            interval = max(5, int(photo.get("interval_minutes") or 60)) * 60
+            if photo.get("enabled") and int(time.time()) - int(photo.get("last_run") or 0) >= interval:
+                photo_backup_run(cloud)
+        except Exception:
+            pass
+        time.sleep(30)
+
+
+def photo_backup_update(data, cloud):
+    action = str(data.get("action") or "save")
+    settings, photo = photo_backup_settings()
+    if action in ("save", "enable", "disable"):
+        if "src" in data:
+            photo["src"] = str(data.get("src") or "").strip()
+        if "dest" in data:
+            photo["dest"] = str(data.get("dest") or "").strip().strip("/") or "手机相册"
+        if "interval_minutes" in data:
+            try:
+                photo["interval_minutes"] = max(5, int(data.get("interval_minutes")))
+            except (TypeError, ValueError):
+                pass
+        if action == "enable":
+            photo["enabled"] = True
+        if action == "disable":
+            photo["enabled"] = False
+        if action == "save":
+            photo["last_result"] = ""
+        settings["photo"] = photo
+        save_settings(settings)
+        return photo_backup_status()
+    if action == "run":
+        settings["photo"] = photo
+        save_settings(settings)
+        threading.Thread(target=photo_backup_run, args=(cloud,), daemon=True).start()
+        return photo_backup_status()
+    raise ValueError("action 不合法")
 
 
 def now_str():
@@ -701,16 +894,35 @@ def share_error_html(msg):
 
 class Cloud:
     def __init__(self, root, name="我的云盘", auth=None):
-        self.root = os.path.abspath(root)
+        self._root = os.path.abspath(root)
+        self._scope_root = None
         self.name = name
         self.auth = auth
         self._usage_lock = threading.Lock()
         self.shares_lock = threading.Lock()
         self._usage_cache = None
         self._usage_ts = 0
-        os.makedirs(self.root, exist_ok=True)
-        os.makedirs(os.path.join(self.root, TRASH), exist_ok=True)
+        os.makedirs(self._root, exist_ok=True)
+        os.makedirs(os.path.join(self._root, TRASH), exist_ok=True)
         self._cleanup_temp()
+
+    @property
+    def root(self):
+        return self._scope_root or self._root
+
+    def set_scope(self, rel):
+        rel = (rel or "").strip("/")
+        if not rel:
+            self._scope_root = None
+            return
+        scope = os.path.abspath(os.path.join(self._root, rel))
+        if not scope.startswith(self._root + os.sep) and scope != self._root:
+            scope = self._root
+        try:
+            os.makedirs(scope, exist_ok=True)
+        except OSError:
+            pass
+        self._scope_root = scope
 
     def _cleanup_temp(self):
         """清理 24 小时前残留的分片上传临时文件。"""
@@ -1013,7 +1225,7 @@ class Cloud:
             json.dump(shares, f, ensure_ascii=False, indent=1)
         os.replace(tmp, p)
 
-    def create_share(self, rel, hours=0):
+    def create_share(self, rel, hours=0, owner="_owner"):
         abs_p, rel_norm = self.safe(rel)
         if not os.path.exists(abs_p):
             raise ValueError("文件不存在")
@@ -1034,6 +1246,7 @@ class Cloud:
             "created_at": now,
             "expires_at": (now + int(hours * 3600)) if hours > 0 else 0,
             "downloads": 0,
+            "owner": owner,
         }
         with self.shares_lock:
             shares = self._load_shares()
@@ -1167,8 +1380,32 @@ class Handler(BaseHTTPRequestHandler):
     def authorized(self):
         auth = self.cloud.auth
         if auth is None or not auth.enabled():
+            self.cloud.set_scope("")
             return True
-        return auth.valid(self.session_token())
+        account = auth.account_for(self.session_token())
+        if account is None:
+            return False
+        self.cloud.set_scope(auth.scope_root(account))
+        return True
+
+    def current_account(self):
+        auth = self.cloud.auth
+        if auth is None or not auth.enabled():
+            return None
+        return auth.account_for(self.session_token())
+
+    def is_admin(self):
+        auth = self.cloud.auth
+        return bool(auth is None or auth.is_admin(self.current_account()))
+
+    def require_admin(self):
+        if not self.is_admin():
+            raise PermissionError("需要管理员权限")
+
+    def require_write(self):
+        auth = self.cloud.auth
+        if auth and auth.readonly(self.current_account()):
+            raise PermissionError("这个账号是只读的")
 
     def session_token(self):
         cookie = self.headers.get("Cookie", "") or ""
@@ -1328,16 +1565,29 @@ class Handler(BaseHTTPRequestHandler):
     def webdav_auth_ok(self):
         auth = self.cloud.auth
         if auth is None or not auth.enabled():
+            self._dav_account = None
+            self.cloud.set_scope("")
             return True
         header = self.headers.get("Authorization", "") or ""
-        if header.startswith("Basic "):
-            try:
-                raw = base64.b64decode(header[6:].strip()).decode("utf-8", "ignore")
-                _user, _sep, pwd = raw.partition(":")
-                return auth.verify(pwd)
-            except Exception:
-                return False
-        return False
+        if not header.startswith("Basic "):
+            return False
+        try:
+            raw = base64.b64decode(header[6:].strip()).decode("utf-8", "ignore")
+            user, _sep, pwd = raw.partition(":")
+            user = urllib.parse.unquote(user.strip())
+            if user in ("", "admin", "管理员", AuthManager.ADMIN):
+                ok = auth.verify_owner(pwd)
+                account = AuthManager.ADMIN
+            else:
+                ok = auth.verify_user(user, pwd)
+                account = user
+        except Exception:
+            return False
+        if not ok:
+            return False
+        self._dav_account = account
+        self.cloud.set_scope(auth.scope_root(account))
+        return True
 
     def webdav_reply(self, code, body=b"", ctype="text/plain; charset=utf-8", headers=None):
         if isinstance(body, str):
@@ -1645,6 +1895,10 @@ class Handler(BaseHTTPRequestHandler):
     def handle_webdav(self):
         if not self.webdav_auth_ok():
             return self.webdav_401()
+        if self.command in ("PUT", "DELETE", "MKCOL", "MOVE", "COPY", "PROPPATCH", "LOCK", "UNLOCK"):
+            auth = self.cloud.auth
+            if auth and auth.readonly(getattr(self, "_dav_account", None)):
+                return self.webdav_reply(403)
         try:
             cmd = self.command
             if cmd == "OPTIONS":
@@ -1711,7 +1965,28 @@ class Handler(BaseHTTPRequestHandler):
             if not self.authorized():
                 return self.need_auth()
 
+            if path == "/api/me":
+                auth = self.cloud.auth
+                account = self.current_account() if auth and auth.enabled() else None
+                return self.json({"ok": True, "me": {
+                    "admin": bool(auth is None or auth.is_admin(account)),
+                    "username": "admin" if (auth is None or auth.is_admin(account)) else (account or ""),
+                    "multi_user": bool(auth and auth.multi_user()),
+                    "auth": bool(auth and auth.enabled()),
+                    "readonly": bool(auth and auth.readonly(account)),
+                }})
+            if path == "/api/users":
+                self.require_admin()
+                auth = self.cloud.auth
+                return self.json({"ok": True,
+                                  "users": auth.list_users() if auth else [],
+                                  "multi_user": bool(auth and auth.multi_user()),
+                                  "admin_password": bool(auth and auth.enabled_owner())})
+            if path == "/api/photo":
+                self.require_admin()
+                return self.json({"ok": True, "photo": photo_backup_status()})
             if path == "/api/system":
+                self.require_admin()
                 return self.json({"ok": True, "system": system_status(self.server)})
 
             if path == "/api/shares":
@@ -1756,6 +2031,8 @@ class Handler(BaseHTTPRequestHandler):
                     except OSError:
                         pass
             return self.fail("接口不存在", 404)
+        except PermissionError as e:
+            return self.fail(str(e), 403)
         except ValueError as e:
             return self.fail(str(e), 400)
         except Exception as e:
@@ -1790,6 +2067,9 @@ class Handler(BaseHTTPRequestHandler):
         share = self.cloud.get_share(token)
         if not share:
             return self.send_share_error("链接已过期或被取消")
+        auth = self.cloud.auth
+        if auth is not None:
+            self.cloud.set_scope(auth.scope_root(share.get("owner")))
         if is_dl:
             return self.handle_share_download(share, q)
         return self.send_share_page(share)
@@ -1853,22 +2133,25 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/api/login":
                 data = self.read_json()
+                uname = str(data.get("username") or "")
                 pwd = str(data.get("password") or "")
                 auth = self.cloud.auth
                 if auth is None or not auth.enabled():
                     return self.ok(no_password=True)
-                if auth.verify(pwd):
-                    token = auth.issue_session()
+                token = auth.login(uname, pwd)
+                if token:
+                    account = auth.account_for(token)
                     return self.json_cookie(
-                        {"ok": True},
+                        {"ok": True, "admin": bool(auth.is_admin(account))},
                         "hc_auth=%s; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax" % token)
-                return self.fail("密码不对", 403)
+                return self.fail("用户名或密码不对", 403)
             if path == "/api/logout":
                 token = self.session_token()
                 if token and self.cloud.auth:
                     self.cloud.auth.revoke(token)
                 return self.json_cookie({"ok": True}, "hc_auth=; Path=/; Max-Age=0")
             if path == "/api/auth/password":
+                self.require_admin()
                 data = self.read_json()
                 action = str(data.get("action") or "set")
                 auth = self.cloud.auth
@@ -1884,7 +2167,7 @@ class Handler(BaseHTTPRequestHandler):
                 if len(pwd) < 4:
                     raise ValueError("密码至少 4 位")
                 auth.set_password(pwd)
-                token = auth.issue_session()
+                token = auth.issue_admin_session()
                 return self.json_cookie(
                     {"ok": True, "auth": {"enabled": True}},
                     "hc_auth=%s; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax" % token)
@@ -1893,14 +2176,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.need_auth()
 
             if path == "/api/upload":
+                self.require_write()
                 return self.handle_upload(q)
             if path == "/api/upload/chunk":
+                self.require_write()
                 return self.handle_upload_chunk(q)
             if path == "/api/system/autostart":
+                self.require_admin()
                 data = self.read_json()
                 set_autostart(self.server, bool(data.get("enabled")))
                 return self.ok(autostart=system_status(self.server)["autostart"])
             if path == "/api/tunnel":
+                self.require_admin()
                 data = self.read_json()
                 action = str(data.get("action") or "")
                 if action == "start":
@@ -1917,16 +2204,44 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("action 不合法")
                 return self.ok(tunnel=self.server.tunnel.status())
             if path == "/api/share":
+                self.require_write()
                 data = self.read_json()
-                rec = self.cloud.create_share(str(data.get("path") or ""), data.get("hours", 0))
+                rec = self.cloud.create_share(str(data.get("path") or ""), data.get("hours", 0),
+                                              owner=self.current_account() or AuthManager.ADMIN)
                 rec = dict(rec)
                 rec["url"] = "/s/" + rec["token"]
                 return self.ok(share=rec)
             if path == "/api/share/delete":
+                self.require_write()
                 data = self.read_json()
                 return self.ok(deleted=self.cloud.delete_share(str(data.get("token") or "")))
+            if path == "/api/users":
+                self.require_admin()
+                data = self.read_json()
+                auth = self.cloud.auth
+                if auth is None:
+                    raise ValueError("鉴权模块不可用")
+                action = str(data.get("action") or "")
+                if action == "add":
+                    if not auth.enabled_owner():
+                        raise ValueError("请先去「访问密码」设置管理员密码")
+                    user = auth.add_user(str(data.get("name") or ""),
+                                          str(data.get("password") or ""),
+                                          str(data.get("root") or ""),
+                                          bool(data.get("readonly")))
+                    return self.ok(user={"name": user["name"], "root": user["root"],
+                                          "readonly": user["readonly"]})
+                if action == "delete":
+                    auth.delete_user(str(data.get("name") or ""))
+                    return self.ok()
+                raise ValueError("action 不合法")
+            if path == "/api/photo":
+                self.require_admin()
+                data = self.read_json()
+                return self.ok(photo=photo_backup_update(data, self.cloud))
             if path in ("/api/mkdir", "/api/rename", "/api/delete",
                         "/api/trash/restore", "/api/trash/purge", "/api/trash/empty"):
+                self.require_write()
                 data = self.read_json()
                 if path == "/api/mkdir":
                     name = self.cloud.make_dir(str(data.get("path") or ""), str(data.get("name") or ""))
@@ -1953,6 +2268,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.cloud.trash_empty()
                     return self.ok()
             return self.fail("接口不存在", 404)
+        except PermissionError as e:
+            return self.fail(str(e), 403)
         except ValueError as e:
             return self.fail(str(e), 400)
         except Exception as e:
@@ -2103,6 +2420,7 @@ def main():
     httpd.daemon_threads = True
     httpd.started_at = time.time()
     httpd.tunnel = TunnelManager(args.port)
+    threading.Thread(target=photo_backup_loop, args=(cloud,), daemon=True).start()
     try:
         settings = load_settings()
         settings["root"] = cloud.root
