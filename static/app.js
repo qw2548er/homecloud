@@ -25,6 +25,7 @@ const state = {
   tasksTimer: null,
   tasksData: null,
   deferredPrompt: null,
+  showCheck: localStorage.getItem('hc_showcheck') !== '0',
 };
 
 /* ---------------- 工具 ---------------- */
@@ -307,6 +308,7 @@ function sortedEntries() {
 function render() {
   renderNav();
   renderCrumbs();
+  $('content').classList.toggle('hide-chk', !state.showCheck);
   const isSys = state.view === 'system';
   const isTasks = state.view === 'offline';
   $('sysPage').hidden = !isSys;
@@ -1269,6 +1271,7 @@ function renderToolbar() {
   const hasSel = state.selected.size > 0 && state.view === 'trash';
   $('btnRestoreSel').hidden = !hasSel;
   $('btnPurgeSel').hidden = !hasSel;
+  $('btnToggleChk').hidden = isShares || isSys || isTasks;
   $('btnNewFolder').hidden = state.view !== 'all' || !!state.search || !!(state.me && state.me.readonly);
   $('btnUpload').hidden = isShares || isSys || isTasks || !!(state.me && state.me.readonly);
   const chkWrap = $('checkAll').closest('.chk');
@@ -1928,6 +1931,11 @@ function bindEvents() {
   $('btnUpload').onclick = () => $('filePicker').click();
   $('btnClearTrash').onclick = actionEmptyTrash;
   $('btnDeleteAll').onclick = actionDeleteAllShown;
+  $('btnToggleChk').onclick = () => {
+    state.showCheck = !state.showCheck;
+    localStorage.setItem('hc_showcheck', state.showCheck ? '1' : '0');
+    render();
+  };
   $('btnRestoreSel').onclick = () => actionRestore(null);
   $('btnPurgeSel').onclick = async () => {
     const items = state.entries.filter((e) => state.selected.has(e._path));
@@ -2031,13 +2039,7 @@ function bindEvents() {
       actionRestore(item);
       return;
     }
-    if (state.view === 'trash') {
-      toggleSelect(item._path, !state.selected.has(item._path));
-    } else if (e.ctrlKey || e.metaKey) {
-      toggleSelect(item._path, !state.selected.has(item._path));
-    } else {
-      state.selected = new Set([item._path]);
-    }
+    toggleSelect(item._path, !state.selected.has(item._path));
     syncRowSelection(); renderStatus(); renderToolbar();
   });
   listEl.addEventListener('dblclick', (e) => {
