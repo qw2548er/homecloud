@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1e2637">
+<title>我的云盘</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%233b82f6' d='M7 18a5 5 0 0 1-.5-9.97A6.5 6.5 0 0 1 19 10.2 4 4 0 0 1 18.5 18H7Z'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<svg class="sprite" aria-hidden="true">
+  <defs>
+    <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 19a5.5 5.5 0 0 1-.6-10.96A6.5 6.5 0 0 1 19 10.7 4.15 4.15 0 0 1 18.6 19H7Z"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.9c.7 0 1.36.3 1.82.83l.9 1.04c.23.27.57.43.92.43H19a2 2 0 0 1 2 2V17a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17V6.5Z"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><path d="M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm1.5 1.5v10.3l3.9-4.5 3.2 3.5 2.2-2.3 4.2 4.8V5.5H5.5Zm3.5 2a1.75 1.75 0 1 0 0 3.5 1.75 1.75 0 0 0 0-3.5Z"/></symbol>
+    <symbol id="i-video" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1.4l4.2-2.5c.5-.3 1.1.05 1.1.63v10.94c0 .58-.6.93-1.1.63L16 15.6V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm5.2 1.4v7.2L14.7 12 8.2 8.4Z"/></symbol>
+    <symbol id="i-audio" viewBox="0 0 24 24"><path d="M9 18.5A3.5 3.5 0 1 1 7 15.2V5.5c0-.6.45-1.1 1.03-1.18l9-1.3c.65-.1 1.24.4 1.24 1.05v10.1a3.5 3.5 0 1 1-2-3.17V5.66l-7 1.01v11.83Z"/></symbol>
+    <symbol id="i-doc" viewBox="0 0 24 24"><path d="M6 2h7.2c.4 0 .8.16 1.1.45l4.25 4.25c.3.3.45.7.45 1.1V20a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm7 2v4h4l-4-4ZM7.5 12h9v1.8h-9V12Zm0 4h9v1.8h-9V16Z"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><path d="M3 3.5h18V8H3V3.5ZM4.5 9.5h15V19a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2V9.5Zm6.25 2.5v2.6h2.5V12h-2.5Zm0 4.6v2.4h2.5v-2.4h-2.5Z"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="M8.9 6.3 3 12l5.9 5.7 1.4-1.45L5.8 12l4.5-4.25L8.9 6.3Zm6.2 0-1.4 1.45L18.2 12l-4.5 4.25 1.4 1.45L21 12l-5.9-5.7Z"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 2h7.2c.4 0 .8.16 1.1.45l4.25 4.25c.3.3.45.7.45 1.1V20a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm7 2v4h4l-4-4Z"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 3.5 6.5 9H10v6h4V9h3.5L12 3.5ZM5 17.5h14V20H5v-2.5Z"/></symbol>
+    <symbol id="i-folder-plus" viewBox="0 0 24 24"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.9c.7 0 1.36.3 1.82.83l.9 1.04c.23.27.57.43.92.43H19a2 2 0 0 1 2 2V17a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17V6.5ZM12 9.5v2.8H9.2v2h2.8v2.8h2v-2.8h2.8v-2H14V9.5h-2Z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><path d="M10.5 3a7.5 7.5 0 0 1 5.9 12.14l4.23 4.23-1.42 1.42-4.23-4.23A7.5 7.5 0 1 1 10.5 3Zm0 2a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11Z"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 6.4"/><path d="M20 5v6h-6"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><path d="M4 4h7v7H4V4Zm9 0h7v7h-7V4ZM4 13h7v7H4v-7Zm9 0h7v7h-7v-7Z"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M4 5.5h16v2.2H4V5.5Zm0 5.4h16v2.2H4v-2.2Zm0 5.4h16v2.2H4v-2.2Z"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M9 2.5h6l.9 1.8H21v2H3v-2h5.1L9 2.5ZM5 8h14l-.9 12a2 2 0 0 1-2 1.9H7.9a2 2 0 0 1-2-1.9L5 8Z"/></symbol>
+    <symbol id="i-restore" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3.5 17.5 9H14v6h-4V9H6.5L12 3.5ZM5 17.5h14V20H5v-2.5Z"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><path d="M5.5 10.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Zm6.5 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Zm6.5 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Z"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 5 8 12l6.5 7"/></symbol>
+    <symbol id="i-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 5 16 12l-6.5 7"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1.1 1.1"/><path d="M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1.1-1.1"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11 12 3l9 8"/><path d="M5.5 9.5V21h13V9.5"/></symbol>
+    <symbol id="i-empty" viewBox="0 0 24 24"><path d="M7 19a5.5 5.5 0 0 1-.6-10.96A6.5 6.5 0 0 1 19 10.7 4.15 4.15 0 0 1 18.6 19H7Z" fill="currentColor"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 12.5 5 5 10-11"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+  </defs>
+</svg>
+
+<div class="boot" id="boot">
+  <div class="boot-logo"><svg><use href="#i-cloud"/></svg></div>
+  <div class="boot-text">我的云盘</div>
+  <div class="boot-bar"><i></i></div>
+</div>
+
+<div class="app" id="app" hidden>
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-icon"><svg><use href="#i-cloud"/></svg></span>
+      <span class="brand-name">我的云盘</span>
+      <span class="brand-tag">家庭版</span>
+    </div>
+    <nav class="nav" id="nav">
+      <div class="nav-title">我的文件</div>
+      <button class="nav-item active" data-view="all"><svg><use href="#i-home"/></svg><span>全部文件</span></button>
+      <button class="nav-item" data-view="image"><svg><use href="#i-image"/></svg><span>图片</span></button>
+      <button class="nav-item" data-view="video"><svg><use href="#i-video"/></svg><span>视频</span></button>
+      <button class="nav-item" data-view="doc"><svg><use href="#i-doc"/></svg><span>文档</span></button>
+      <div class="nav-title">其他</div>
+      <button class="nav-item" data-view="trash"><svg><use href="#i-trash"/></svg><span>回收站</span></button>
+    </nav>
+    <div class="storage">
+      <div class="storage-row"><span>云盘空间</span><span id="storageText">—</span></div>
+      <div class="storage-bar"><i id="storageBar"></i></div>
+      <div class="storage-sub" id="storageSub">局域网内共享中</div>
+      <button class="logout" id="btnLogout" hidden>退出登录</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <button class="icon-btn back" id="btnBack" title="返回上一级"><svg><use href="#i-back"/></svg></button>
+      <div class="crumbs" id="crumbs"></div>
+      <div class="top-actions">
+        <label class="search">
+          <svg><use href="#i-search"/></svg>
+          <input id="searchInput" type="search" placeholder="搜索云盘里的文件" autocomplete="off">
+        </label>
+        <button class="icon-btn" id="btnRefresh" title="刷新"><svg><use href="#i-refresh"/></svg></button>
+        <button class="btn" id="btnNewFolder"><svg><use href="#i-folder-plus"/></svg><span>新建文件夹</span></button>
+        <button class="btn primary" id="btnUpload"><svg><use href="#i-upload"/></svg><span>上传</span></button>
+      </div>
+    </header>
+
+    <div class="toolbar">
+      <div class="toolbar-left">
+        <span class="count" id="countText">—</span>
+      </div>
+      <div class="toolbar-right">
+        <button class="btn ghost" id="btnClearTrash" hidden><svg><use href="#i-trash"/></svg><span>清空回收站</span></button>
+        <div class="seg" id="viewToggle">
+          <button class="seg-item active" data-mode="list" title="列表视图"><svg><use href="#i-list"/></svg></button>
+          <button class="seg-item" data-mode="grid" title="网格视图"><svg><use href="#i-grid"/></svg></button>
+        </div>
+      </div>
+    </div>
+
+    <section class="content" id="content">
+      <div class="table-head" id="tableHead">
+        <label class="chk"><input type="checkbox" id="checkAll"></label>
+        <span class="col-name sortable" data-sort="name">文件名<i class="sort-arrow"></i></span>
+        <span class="col-size sortable" data-sort="size">大小<i class="sort-arrow"></i></span>
+        <span class="col-time sortable" data-sort="mtime">修改时间<i class="sort-arrow"></i></span>
+        <span class="col-ops"></span>
+      </div>
+      <div class="file-list" id="fileList"></div>
+      <div class="empty" id="empty" hidden>
+        <svg><use href="#i-empty"/></svg>
+        <div class="empty-title" id="emptyTitle">这里还什么都没有</div>
+        <div class="empty-sub" id="emptySub">把文件拖进来，或者点右上角「上传」</div>
+      </div>
+    </section>
+
+    <footer class="statusbar">
+      <span id="statusLeft">—</span>
+      <span id="statusRight" class="status-right">可局域网访问</span>
+    </footer>
+  </main>
+</div>
+
+<div class="uploads" id="uploads"></div>
+
+<div class="overlay" id="overlay" hidden><div class="dialog" id="dialog" role="dialog" aria-modal="true"></div></div>
+
+<div class="ctx" id="ctx" hidden></div>
+
+<div class="preview" id="preview" hidden>
+  <div class="preview-head">
+    <span class="preview-name" id="previewName"></span>
+    <div class="preview-actions">
+      <a class="icon-btn" id="previewDownload" title="下载" href="#"><svg><use href="#i-download"/></svg></a>
+      <button class="icon-btn" id="previewClose" title="关闭"><svg><use href="#i-close"/></svg></button>
+    </div>
+  </div>
+  <div class="preview-body" id="previewBody"></div>
+  <button class="preview-nav prev" id="previewPrev"><svg><use href="#i-back"/></svg></button>
+  <button class="preview-nav next" id="previewNext"><svg><use href="#i-right"/></svg></button>
+</div>
+
+<div class="toasts" id="toasts"></div>
+
+<div class="drop" id="drop" hidden><div class="drop-inner"><svg><use href="#i-upload"/></svg><span>松手，上传到当前文件夹</span></div></div>
+
+<div class="login" id="login" hidden>
+  <form class="login-card" id="loginForm">
+    <div class="login-logo"><svg><use href="#i-cloud"/></svg></div>
+    <h1 id="loginTitle">我的云盘</h1>
+    <p class="login-sub">请输入访问口令</p>
+    <input type="password" id="loginPwd" placeholder="访问口令" autocomplete="current-password">
+    <button type="submit" class="btn primary login-btn">进入云盘</button>
+    <div class="login-err" id="loginErr"></div>
+  </form>
+</div>
+
+<input type="file" id="filePicker" multiple hidden>
+<script src="/static/app.js"></script>
+</body>
+</html>

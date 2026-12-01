@@ -1,0 +1,85 @@
+# 我的云盘 HomeCloud
+
+![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
+![Python](https://img.shields.io/badge/Python-3.8%2B-3776AB.svg)
+![Zero Dependencies](https://img.shields.io/badge/dependencies-zero-brightgreen.svg)
+
+自己用的小网盘，界面按电脑版网盘客户端做（左侧导航 + 顶栏 + 文件列表）。
+手机或电脑都能当存储，同一个 WiFi 下用浏览器访问，不花一分钱、不限速。
+
+> 为什么又造一个网盘？因为「把文件放在自己手里」这件事本来就不该需要会员。
+> 一个 Python 文件、零第三方依赖，扔在手机上就能当家庭网盘用，代码全部开源。
+
+## 手机当存储（推荐：手机常年插电放家里）
+
+1. 打开 DSH App 的终端（或者直接让我在你手机上启动）。
+2. 运行：
+
+   ```bash
+   cd /root/workspace/homecloud
+   python3 server.py --port 8899
+   ```
+
+3. 终端会打印局域网地址，例如 `http://192.168.1.8:8899`。
+4. 家里的电脑 / 平板 / 另一台手机，用浏览器打开这个地址即可。
+
+存储目录默认是 `/sdcard/我的云盘`，在手机「文件管理」里能直接看到，复制备份都方便。
+想加访问密码：`python3 server.py --password 你的密码`。
+
+> 手机和电脑要连在同一个局域网里才能互访：一般在同一个 WiFi 下；没有 WiFi 的话，
+> 用手机开热点、电脑连这个热点，或者用数据线 USB 共享网络也可以。
+
+停止服务：回到终端按 `Ctrl+C`；后台启动的话执行 `pkill -f "server.py --port 8899"`。
+
+## 电脑当存储
+
+1. 电脑装 Python 3（<https://www.python.org/downloads/>，安装时勾选 Add to PATH）。
+2. 把整个 `homecloud` 文件夹拷到电脑。
+3. 双击 `start-windows.bat`（或命令行运行 `python server.py`）。
+4. 电脑浏览器打开 `http://127.0.0.1:8899`；手机打开服务启动时打印的局域网地址。
+
+存储目录默认在文件夹里的 `storage/`，也可以用 `--root` 指定，比如 `--root D:\云盘`。
+
+## 功能
+
+- 上传（拖拽 / 多选 / 大文件流式上传）、下载、文件夹打包下载
+- 新建文件夹、重命名、删除 → 回收站（可还原、可清空）
+- 列表 / 网格视图，按名称、大小、修改时间排序
+- 图片、视频、音频、文本在线预览
+- 图片 / 视频 / 文档分类，全盘搜索，一键复制下载链接
+- 可选访问密码；手机浏览器同样适配
+
+## 注意
+
+- 默认只建议在家庭局域网内用，不要直接把端口映射到公网。
+- 手机当存储时，保持系统和 DSH App 在后台运行；建议插着电、关掉电池优化。
+- 端口被占用就换一个：`--port 8900`。
+- 数据都在存储目录里，换设备时把整个文件夹拷走即可。
+
+## 启动参数
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--root` | 手机 `/sdcard/我的云盘`，电脑 `./storage` | 存储目录 |
+| `--port` | `8899` | 端口 |
+| `--password` | 空 | 访问口令，留空则局域网内免密 |
+| `--name` | `我的云盘` | 云盘名称 |
+
+## 目录结构
+
+```
+homecloud/
+├── server.py          后端（Python 标准库，零依赖）
+├── static/            前端页面
+│   ├── index.html
+│   ├── style.css
+│   └── app.js
+├── start-phone.sh     手机 / Linux / macOS 启动脚本
+├── start-windows.bat  Windows 启动脚本
+├── README.md
+└── LICENSE            MIT 开源协议
+```
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源：可以随便用、随便改、随便拿去商用，保留版权声明即可。
