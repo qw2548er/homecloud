@@ -8,6 +8,11 @@
   "background_color": "#eef2f7",
   "theme_color": "#1e2637",
   "icons": [
-    {"src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable"}
+    {
+      "src": "/app-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
   ]
 }

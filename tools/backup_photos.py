@@ -39,8 +39,10 @@ def main():
     ap.add_argument("--dest", required=True, help="云盘里的目标目录，例如 /sdcard/我的云盘/手机相册")
     ap.add_argument("--ext", default="", help="只看这些扩展名（逗号分隔），默认图片 + 视频")
     ap.add_argument("--flat", action="store_true", help="全部平铺到目标目录，不按年月建子目录")
+    ap.add_argument("--exclude", default="", help="跳过名字里包含这些关键词的目录/文件（逗号分隔，比如 Screenshots,.tmp）")
     ap.add_argument("--dry-run", action="store_true", help="只打印会备份哪些，不实际复制")
     args = ap.parse_args()
+    excludes = [e.strip().lower() for e in args.exclude.split(",") if e.strip()]
 
     if not os.path.isdir(args.src):
         sys.exit("来源目录不存在：%s" % args.src)
@@ -60,8 +62,12 @@ def main():
 
     added = skipped = 0
     for root, dirs, files in os.walk(args.src):
-        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        dirs[:] = sorted(d for d in dirs
+                         if not d.startswith(".")
+                         and not any(x in d.lower() for x in excludes))
         for fn in sorted(files):
+            if any(x in fn.lower() for x in excludes):
+                continue
             ext = fn.rsplit(".", 1)[-1].lower() if "." in fn else ""
             if ext not in exts:
                 continue

@@ -56,13 +56,14 @@ elsewhere. Add a password with `python3 server.py --password secret`.
 - **Public tunnel**: free Cloudflare Quick Tunnel — no account, no public IP, get an https URL
 - **Access password**: set / change / remove it from System settings; used by the web UI and WebDAV
 - **Multi-user**: add regular accounts with their own directories and optional read-only mode
-- **Photo auto-backup**: configure source dir and interval in System settings; incremental with SHA1 dedupe
+- **Photo auto-backup**: configure source dir / interval / exclude keywords in System settings; incremental with SHA1 dedupe
 - **Share password**: optional extract code and download limit (max 1 = one-time link)
-- **Share stats**: view/download counters and recent access log (IP masked), shown in “My shares”
+- **Share stats**: view/download counters, 14-day trend and CSV export (IP masked), shown in “My shares”
 - **Offline download**: one page for direct URL downloads (resumable) and BT / magnet (via aria2)
 - **Online extract**: unzip zip / tar / 7z / rar to a sibling folder with path-traversal protection
 - **System settings**: grouped tabs (overview / network / account / apps)
 - **Cloud name**: rename anytime in System settings
+- **Avatar & theme**: upload your avatar (shown pinned at the top of the sidebar), pick a custom accent color and app icon
 - **Phone entry**: installable PWA plus a dsh-go plugin (status strip, transfer capsule, overview / downloads / photo-backup panels)
 - **WebDAV**: `/webdav` endpoint, mount the drive in macOS Finder / Windows / Android file managers
 - Responsive on mobile browsers

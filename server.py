@@ -44,7 +44,7 @@ STATIC_DIR = os.path.join(APP_DIR, "static")
 TRASH = ".trash"
 SHARES_FILE = ".shares.json"
 CHUNK = 1 << 20
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -78,7 +78,8 @@ MIME_OVERRIDE = {
 
 # ---------------- 设置 / 自启 / 内网穿透 ----------------
 def default_settings():
-    return {"autostart": False, "tunnel": {"enabled": False}, "root": "", "port": 8899}
+    return {"autostart": False, "tunnel": {"enabled": False}, "root": "", "port": 8899,
+            "appearance": {"color": "#2563eb", "icon": "cloud"}}
 
 
 def load_settings():
@@ -102,6 +103,59 @@ def save_settings(data):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
     os.replace(tmp, SETTINGS_FILE)
+
+
+AVATAR_DIR = os.path.join(SETTINGS_DIR, "avatars")
+AVATAR_TYPES = {"image/png": ".png", "image/jpeg": ".jpg",
+                "image/webp": ".webp", "image/gif": ".gif"}
+APPEARANCE_ICONS = {
+    "cloud": "M7 19a5.5 5.5 0 0 1-.6-10.96A6.5 6.5 0 0 1 19 10.7 4.15 4.15 0 0 1 18.6 19H7Z",
+    "folder": "M3 6.5A2.5 2.5 0 0 1 5.5 4h3.9c.7 0 1.36.3 1.82.83l.9 1.04c.23.27.57.43.92.43H19a2 2 0 0 1 2 2V17a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17V6.5Z",
+    "star": "M12 2.5l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.3l-5.8 3.1 1.1-6.5L2.6 9.3l6.5-.9L12 2.5Z",
+    "heart": "M12 21s-8-4.6-8-10a4.7 4.7 0 0 1 8-3.3A4.7 4.7 0 0 1 20 11c0 5.4-8 10-8 10Z",
+    "bolt": "M13 2 4 14h6l-1 8 9-12h-6l1-8Z",
+    "moon": "M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z",
+}
+
+
+def avatar_key(account):
+    return hashlib.sha1(("avatar|" + (account or "admin")).encode("utf-8")).hexdigest()
+
+
+def avatar_file(account):
+    if not os.path.isdir(AVATAR_DIR):
+        return ""
+    key = avatar_key(account)
+    for ext in (".png", ".jpg", ".webp", ".gif"):
+        path = os.path.join(AVATAR_DIR, key + ext)
+        if os.path.exists(path):
+            return path
+    return ""
+
+
+def avatar_url(account):
+    return "/avatar/" + urllib.parse.quote(account or "admin")
+
+
+def get_appearance():
+    settings = load_settings()
+    app = settings.get("appearance") or {}
+    if not isinstance(app, dict):
+        app = {}
+    color = str(app.get("color") or "#2563eb")
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+        color = "#2563eb"
+    icon = str(app.get("icon") or "cloud")
+    if icon not in APPEARANCE_ICONS:
+        icon = "cloud"
+    return {"color": color.lower(), "icon": icon}
+
+
+def app_icon_svg(color, icon):
+    path = APPEARANCE_ICONS.get(icon) or APPEARANCE_ICONS["cloud"]
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+            '<rect width="24" height="24" rx="5" fill="%s"/>'
+            '<path d="%s" fill="#fff"/></svg>' % (color, path))
 
 
 def hook_installed():
@@ -688,7 +742,7 @@ def _hash_password(password, salt_hex):
 def photo_backup_defaults():
     return {"enabled": False, "src": "/sdcard/DCIM/Camera", "dest": "手机相册",
             "interval_minutes": 60, "last_run": 0, "last_result": "", "running": False,
-            "history": []}
+            "history": [], "exclude": ""}
 
 
 def photo_backup_settings():
@@ -707,6 +761,7 @@ def photo_backup_status():
                                            "last_result", "running")}
     history = photo.get("history")
     out["history"] = history if isinstance(history, list) else []
+    out["exclude"] = str(photo.get("exclude") or "")
     return out
 
 
@@ -728,8 +783,11 @@ def photo_backup_run(cloud):
             if not src or not os.path.isdir(src):
                 result = "来源目录不存在：%s" % src
             else:
-                proc = subprocess.run([sys.executable, script, "--src", src, "--dest", dest],
-                                      capture_output=True, text=True, timeout=1800)
+                cmd = [sys.executable, script, "--src", src, "--dest", dest]
+                exclude = str(photo.get("exclude") or "").strip()
+                if exclude:
+                    cmd += ["--exclude", exclude]
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
                 lines = (proc.stdout or "").strip().splitlines()
                 result = lines[-1] if lines else ("备份脚本退出码 %d" % proc.returncode)
         except Exception as e:
@@ -768,6 +826,8 @@ def photo_backup_update(data, cloud):
             photo["src"] = str(data.get("src") or "").strip()
         if "dest" in data:
             photo["dest"] = str(data.get("dest") or "").strip().strip("/") or "手机相册"
+        if "exclude" in data:
+            photo["exclude"] = str(data.get("exclude") or "").strip()[:300]
         if "interval_minutes" in data:
             try:
                 photo["interval_minutes"] = max(5, int(data.get("interval_minutes")))
@@ -2112,6 +2172,39 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/ping":
                 return self.json({"ok": True, "name": self.cloud.name, "version": VERSION,
                                   "auth_required": bool(self.cloud.auth and self.cloud.auth.enabled())})
+            if path == "/api/appearance":
+                return self.json({"ok": True, "appearance": get_appearance()})
+            if path == "/app-icon.svg":
+                app = get_appearance()
+                data = app_icon_svg(app["color"], app["icon"]).encode("utf-8")
+                self.send_headers(200, "image/svg+xml", len(data))
+                try:
+                    self.wfile.write(data)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                return
+            if path.startswith("/avatar/"):
+                account = urllib.parse.unquote(path[len("/avatar/"):]).strip("/") or AuthManager.ADMIN
+                if account in ("admin", "管理员", ""):
+                    account = AuthManager.ADMIN
+                fp = avatar_file(account)
+                if not fp:
+                    return self.fail("没有头像", 404)
+                ctype = {".png": "image/png", ".jpg": "image/jpeg",
+                         ".webp": "image/webp", ".gif": "image/gif"}.get(
+                    os.path.splitext(fp)[1], "application/octet-stream")
+                try:
+                    with open(fp, "rb") as f:
+                        data = f.read()
+                except OSError:
+                    return self.fail("头像读取失败", 500)
+                self.send_headers(200, ctype, len(data))
+                try:
+                    self.wfile.write(data)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                return
+
 
             if not self.authorized():
                 return self.need_auth()
@@ -2128,9 +2221,14 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/me":
                 auth = self.cloud.auth
                 account = self.current_account() if auth and auth.enabled() else None
+                is_admin_user = bool(auth is None or auth.is_admin(account))
+                who = "admin" if is_admin_user else (account or "")
+                avatar_account = AuthManager.ADMIN if is_admin_user else (account or AuthManager.ADMIN)
                 return self.json({"ok": True, "me": {
-                    "admin": bool(auth is None or auth.is_admin(account)),
-                    "username": "admin" if (auth is None or auth.is_admin(account)) else (account or ""),
+                    "admin": is_admin_user,
+                    "username": who,
+                    "avatar": avatar_url(avatar_account),
+                    "has_avatar": bool(avatar_file(avatar_account)),
                     "multi_user": bool(auth and auth.multi_user()),
                     "auth": bool(auth and auth.enabled()),
                     "readonly": bool(auth and auth.readonly(account)),
@@ -2159,6 +2257,29 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("分享不存在或已过期")
                 return self.json({"ok": True, "stats": self.cloud.share_stats(share),
                                   "token": token})
+            if path == "/api/share/stats/export":
+                token = (q.get("token") or [""])[0]
+                share = self.cloud.get_share(token)
+                if not share:
+                    raise ValueError("分享不存在或已过期")
+                stats = self.cloud.share_stats(share)
+                lines = ["日期,访问,下载"]
+                for item in stats["daily"]:
+                    lines.append("%s,%d,%d" % (item["date"], item["views"], item["downloads"]))
+                lines.append("")
+                lines.append("总计,%d,%d" % (stats["views"], stats["downloads"]))
+                body = ("\ufeff" + "\n".join(lines) + "\n").encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/csv; charset=utf-8")
+                self.send_header("Content-Disposition",
+                                 "attachment; filename=\"share-%s.csv\"" % token[:8])
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                return
 
             if path == "/api/list":
                 rel, entries = self.cloud.list_dir(q.get("path", [""])[0])
@@ -2391,6 +2512,54 @@ class Handler(BaseHTTPRequestHandler):
 
             if not self.authorized():
                 return self.need_auth()
+
+            if path == "/api/avatar":
+                ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                auth = self.cloud.auth
+                account = (self.current_account() if auth and auth.enabled() else None) or AuthManager.ADMIN
+                if ctype == "application/json":
+                    data = self.read_json()
+                    if str(data.get("action") or "") != "remove":
+                        raise ValueError("不支持的请求")
+                    for ext in (".png", ".jpg", ".webp", ".gif"):
+                        try:
+                            os.remove(os.path.join(AVATAR_DIR, avatar_key(account) + ext))
+                        except OSError:
+                            pass
+                    return self.ok(avatar="")
+                if ctype not in AVATAR_TYPES:
+                    raise ValueError("头像只支持 PNG / JPG / WebP / GIF")
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    length = 0
+                if length <= 0:
+                    raise ValueError("没有收到图片")
+                if length > 2 * 1024 * 1024:
+                    raise ValueError("头像图片不能超过 2MB")
+                raw = self.rfile.read(length)
+                os.makedirs(AVATAR_DIR, exist_ok=True)
+                for ext in (".png", ".jpg", ".webp", ".gif"):
+                    try:
+                        os.remove(os.path.join(AVATAR_DIR, avatar_key(account) + ext))
+                    except OSError:
+                        pass
+                with open(os.path.join(AVATAR_DIR, avatar_key(account) + AVATAR_TYPES[ctype]), "wb") as f:
+                    f.write(raw)
+                return self.ok(avatar=avatar_url(account))
+            if path == "/api/appearance":
+                self.require_admin()
+                data = self.read_json()
+                color = str(data.get("color") or "").strip()
+                icon = str(data.get("icon") or "cloud").strip()
+                if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+                    raise ValueError("颜色要写成 #RRGGBB")
+                if icon not in APPEARANCE_ICONS:
+                    raise ValueError("不支持的图标")
+                settings = load_settings()
+                settings["appearance"] = {"color": color.lower(), "icon": icon}
+                save_settings(settings)
+                return self.ok(appearance=get_appearance())
 
             if path == "/api/upload":
                 self.require_write()

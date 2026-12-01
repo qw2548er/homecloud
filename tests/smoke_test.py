@@ -4,6 +4,7 @@
 
 用法：python tests/smoke_test.py [http://127.0.0.1:8899]
 """
+import base64
 import json
 import sys
 import time
@@ -140,6 +141,26 @@ def main():
     check("webdav move", st in (201, 204))
     check("webdav delete", req("/webdav/davtest", method="DELETE")[0] == 204)
 
+    # 头像
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+    st, raw = req("/api/avatar", png, headers={"Content-Type": "image/png"})
+    j = json.loads(raw)
+    check("avatar upload", j.get("ok") is True and j.get("avatar", "").startswith("/avatar/"))
+    st, raw = req("/avatar/admin")
+    check("avatar serve", st == 200 and raw == png)
+    check("me avatar", jreq("/api/me")["me"].get("has_avatar") is True)
+    jreq("/api/avatar", {"action": "remove"})
+    check("avatar remove", jreq("/api/me")["me"].get("has_avatar") is False)
+
+    # 外观（主题色 / 图标）
+    check("appearance get", (jreq("/api/appearance").get("appearance") or {}).get("color") == "#2563eb")
+    j = jreq("/api/appearance", {"color": "#10b981", "icon": "heart"})
+    check("appearance set", (j.get("appearance") or {}).get("color") == "#10b981")
+    st, raw = req("/app-icon.svg")
+    check("app icon svg", st == 200 and b"#10b981" in raw)
+    jreq("/api/appearance", {"color": "#2563eb", "icon": "cloud"})
+
     # 访问密码开关
     j = jreq("/api/auth/password", {"action": "set", "password": "test1234"})
     check("password set", j.get("auth", {}).get("enabled") is True)
@@ -215,7 +236,8 @@ def main():
     photo = jreq("/api/photo")["photo"]
     check("photo status", "enabled" in photo and "src" in photo)
     jreq("/api/photo", {"action": "save", "src": "/tmp/definitely-not-exist",
-                        "dest": "photo-test", "interval_minutes": 30})
+                        "dest": "photo-test", "interval_minutes": 30, "exclude": "Screenshots"})
+    check("photo exclude", jreq("/api/photo")["photo"].get("exclude") == "Screenshots")
     jreq("/api/photo", {"action": "run"})
     result = ""
     for _ in range(20):
@@ -276,6 +298,8 @@ def main():
     check("share stats views", int(stats.get("views") or 0) >= 1)
     check("share stats downloads", int(stats.get("downloads") or 0) >= 1)
     check("share stats daily", len(stats.get("daily") or []) == 14)
+    st, raw = req("/api/share/stats/export?token=" + share_token)
+    check("share export csv", st == 200 and "日期,访问,下载" in raw.decode("utf-8-sig", "ignore"))
     jreq("/api/share/delete", {"token": share_token})
     jreq("/api/delete", {"paths": ["pwshare.txt"]})
     jreq("/api/trash/empty", {})

@@ -94,6 +94,11 @@ async function api(path, opts) {
 /* ---------------- 启动 ---------------- */
 async function boot() {
   try {
+    try {
+      const ar = await fetch(API + '/appearance');
+      const aj = await ar.json();
+      applyAppearance(aj.appearance || {});
+    } catch (e) {}
     const r = await fetch(API + '/ping');
     const p = await r.json();
     state.ping = p;
@@ -106,6 +111,103 @@ async function boot() {
       '<div class="boot-text" style="font-size:12px;color:#9db0c8">请确认手机上的服务还在运行，然后刷新页面</div>';
   }
 }
+function applyAppearance(app) {
+  const color = (app && app.color) || '#2563eb';
+  const icon = (app && app.icon) || 'cloud';
+  document.documentElement.style.setProperty('--hc-accent', color);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', color);
+  const fav = document.querySelector('link[rel="icon"]');
+  if (fav) fav.setAttribute('href', '/app-icon.svg');
+  const known = ['cloud', 'folder', 'star', 'heart', 'bolt', 'moon'];
+  const use = known.includes(icon) ? icon : 'cloud';
+  document.querySelectorAll('.brand-icon use, .boot-logo use, .login-logo use').forEach((u) => {
+    u.setAttribute('href', '#i-' + use);
+  });
+}
+
+function renderAccount(me) {
+  const card = $('accountTop');
+  if (!card) return;
+  const name = me && me.username ? me.username : '我的云盘';
+  $('accountName').textContent = name === 'admin' ? '管理员' : name;
+  $('accountRole').textContent = me && me.admin ? '管理员' : (me && me.readonly ? '只读账号' : '普通账号');
+  const av = $('accountAvatar');
+  av.innerHTML = '';
+  av.style.background = 'linear-gradient(150deg, var(--hc-accent, #2563eb), #7fb0ff)';
+  if (me && me.has_avatar) {
+    const img = document.createElement('img');
+    img.src = (me.avatar || '/avatar/admin') + '?t=' + Date.now();
+    img.alt = name;
+    av.appendChild(img);
+  } else {
+    av.textContent = String(name === 'admin' ? '管' : name).trim().slice(0, 1) || '云';
+  }
+  card.onclick = openAccountDialog;
+}
+
+function openAccountDialog() {
+  const me = state.me || {};
+  const name = me.username === 'admin' ? '管理员' : (me.username || '未登录');
+  const role = me.admin ? '管理员' : (me.readonly ? '只读账号' : '普通账号');
+  const preview = me.has_avatar
+    ? '<img src="' + escapeHtml(me.avatar || '/avatar/admin') + '?t=' + Date.now() + '" alt="avatar">'
+    : escapeHtml(String(name).slice(0, 1) || '云');
+  const d = $('dialog');
+  d.innerHTML =
+    '<h3>账号设置</h3>' +
+    '<div class="acct-dialog"><div class="acct-avatar-big">' + preview + '</div>' +
+    '<div class="acct-dialog-info"><b>' + escapeHtml(name) + '</b><span>' + escapeHtml(role) + '</span></div></div>' +
+    '<input type="file" id="avatarFile" accept="image/png,image/jpeg,image/webp,image/gif" hidden>' +
+    '<div class="dialog-actions" style="flex-wrap:wrap">' +
+    '<button class="btn" id="btnPickAvatar">选择头像图片</button>' +
+    '<button class="btn" id="btnRemoveAvatar">移除头像</button>' +
+    '<button class="btn" id="btnLogout2">退出登录</button>' +
+    '<button class="btn primary" id="dlgClose">关闭</button></div>' +
+    '<p class="sys-note">支持 PNG / JPG / WebP / GIF，2MB 以内；头像会显示在侧栏顶部。</p>';
+  $('overlay').hidden = false;
+  $('dlgClose').onclick = closeDialog;
+  const fileInput = $('avatarFile');
+  $('btnPickAvatar').onclick = () => fileInput.click();
+  fileInput.onchange = () => {
+    const file = fileInput.files && fileInput.files[0];
+    if (file) uploadAvatar(file);
+  };
+  $('btnRemoveAvatar').onclick = async () => {
+    try {
+      await api(API + '/avatar', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'remove' }) });
+      toast('头像已移除', 'ok');
+      state.me = (await api(API + '/me')).me;
+      renderAccount(state.me);
+      openAccountDialog();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  $('btnLogout2').onclick = async () => {
+    try { await api(API + '/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); }
+    catch (e) {}
+    location.reload();
+  };
+}
+
+async function uploadAvatar(file) {
+  if (file.size > 2 * 1024 * 1024) return toast('头像不能超过 2MB', 'err');
+  try {
+    const buf = await file.arrayBuffer();
+    const r = await fetch(API + '/avatar', {
+      method: 'POST',
+      headers: { 'Content-Type': file.type || 'image/png' },
+      body: buf,
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) return toast(j.error || '上传失败', 'err');
+    state.me = (await api(API + '/me')).me;
+    renderAccount(state.me);
+    openAccountDialog();
+    toast('头像已更新', 'ok');
+  } catch (e) { toast('上传失败：' + e.message, 'err'); }
+}
+
 function showLogin() {
   $('app').hidden = true;
   $('boot').hidden = true;
@@ -137,6 +239,7 @@ async function enterApp() {
     const me = await api(API + '/me');
     state.me = me.me;
   } catch (e) { state.me = null; }
+  renderAccount(state.me);
   applyViewMode();
   await load();
 }
@@ -513,6 +616,7 @@ async function refreshSystem() {
   state.system = j.system;
   try { state.usersData = await api(API + '/users'); } catch (e) { state.usersData = null; }
   try { state.photoData = (await api(API + '/photo')).photo; } catch (e) { state.photoData = null; }
+  try { state.appearance = (await api(API + '/appearance')).appearance; } catch (e) {}
   return state.system;
 }
 function startSysPoll() {
@@ -657,6 +761,7 @@ function renderSystemCards() {
       '<div class="sys-actions" style="align-items:center">' +
       '<input class="sys-input" id="photoSrc" placeholder="来源目录，如 /sdcard/DCIM/Camera" value="' + escapeHtml(photoInfo.src || '') + '">' +
       '<input class="sys-input" id="photoDest" placeholder="存到云盘的目录名" value="' + escapeHtml(photoInfo.dest || '') + '">' +
+      '<input class="sys-input" id="photoExclude" placeholder="排除关键词，如 Screenshots,.tmp" value="' + escapeHtml(photoInfo.exclude || '') + '">' +
       '<select class="sys-input" id="photoInterval" style="min-width:100px;flex:none">' +
       [15, 30, 60, 180, 360, 720].map((m) => '<option value="' + m + '"' +
         ((Number(photoInfo.interval_minutes) === m) ? ' selected' : '') + '>' + m + ' 分钟</option>').join('') +
@@ -667,6 +772,17 @@ function renderSystemCards() {
       '<button class="btn" id="btnPhotoRun">立即备份</button>' +
       '<button class="btn" id="btnPhotoHistory">备份记录</button>' +
       '</div></section>' +
+    '<section class="sys-card" data-group="apps"><div class="sys-card-head">外观<span class="pill off">图标 / 主题色</span></div>' +
+      '<div class="sys-subtitle">主题色</div><div class="color-row" id="colorRow">' +
+      ['#2563eb', '#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#14b8a6', '#f43f5e'].map((c) =>
+        '<button class="color-dot' + (((state.appearance || {}).color || '#2563eb').toLowerCase() === c ? ' active' : '') + '" data-color="' + c + '" style="background:' + c + '"></button>').join('') +
+      '<input class="sys-input" id="customColor" placeholder="#RRGGBB" maxlength="7" style="max-width:110px;flex:none">' +
+      '</div>' +
+      '<div class="sys-subtitle">图标</div><div class="icon-row" id="iconRow">' +
+      ['cloud', 'folder', 'star', 'heart', 'bolt', 'moon'].map((k) =>
+        '<button class="icon-choice' + (((state.appearance || {}).icon || 'cloud') === k ? ' active' : '') + '" data-icon="' + k + '"><svg><use href="#i-' + k + '"/></svg></button>').join('') +
+      '</div>' +
+      '<div class="sys-actions"><button class="btn primary" id="btnSaveAppearance">保存外观</button></div></section>' +
     '<section class="sys-card" data-group="apps"><div class="sys-card-head">手机入口<span class="pill off">两种方式</span></div>' +
       '<div class="sys-kv"><span>方式一</span><b>添加到手机桌面（PWA）</b></div>' +
       '<div class="sys-actions"><button class="btn primary" id="btnPwaInstall">安装到桌面</button></div>' +
@@ -751,6 +867,52 @@ function renderSystemCards() {
   applySysTab();
   const pwaBtn = $('btnPwaInstall');
   if (pwaBtn) pwaBtn.onclick = () => installPwa();
+  syncAppearanceControls();
+}
+
+function syncAppearanceControls() {
+  const colorRow = $('colorRow');
+  if (colorRow) {
+    colorRow.querySelectorAll('[data-color]').forEach((b) => {
+      b.onclick = () => {
+        colorRow.querySelectorAll('[data-color]').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        state.newColor = b.getAttribute('data-color');
+        const custom = $('customColor');
+        if (custom) custom.value = state.newColor;
+      };
+    });
+    const custom = $('customColor');
+    if (custom) custom.oninput = () => { state.newColor = custom.value.trim(); };
+  }
+  const iconRow = $('iconRow');
+  if (iconRow) {
+    iconRow.querySelectorAll('[data-icon]').forEach((b) => {
+      b.onclick = () => {
+        iconRow.querySelectorAll('[data-icon]').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        state.newIcon = b.getAttribute('data-icon');
+      };
+    });
+  }
+  const saveBtn = $('btnSaveAppearance');
+  if (saveBtn) saveBtn.onclick = async () => {
+    const color = state.newColor || (state.appearance && state.appearance.color) || '#2563eb';
+    const icon = state.newIcon || (state.appearance && state.appearance.icon) || 'cloud';
+    try {
+      const j = await api(API + '/appearance', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ color, icon }),
+      });
+      state.appearance = j.appearance;
+      state.newColor = null;
+      state.newIcon = null;
+      applyAppearance(j.appearance);
+      await refreshSystem();
+      renderSystemCards();
+      toast('外观已保存', 'ok');
+    } catch (e) { toast(e.message, 'err'); }
+  };
 }
 
 function applySysTab() {
@@ -933,6 +1095,8 @@ async function photoAction(action) {
   const intervalEl = $('photoInterval');
   if (srcEl) body.src = srcEl.value.trim();
   if (destEl) body.dest = destEl.value.trim();
+  const excludeEl = $('photoExclude');
+  if (excludeEl) body.exclude = excludeEl.value.trim();
   if (intervalEl) body.interval_minutes = Number(intervalEl.value);
   try {
     const j = await api(API + '/photo', {
@@ -1241,9 +1405,14 @@ async function actionShareStats(share) {
       (trendHtml ? '<p class="sys-note" style="margin:-6px 0 10px">近 14 天：<b style="color:#4f8df9">访问</b> / <b style="color:#2563eb">下载</b></p>' : '') +
       (rows ? '<div class="stat-list">' + rows + '</div>' : '<p>还没有访问记录</p>') +
       '<p class="sys-note" style="margin-top:10px">IP 只显示到网段；记录保留最近 50 条。</p>' +
-      '<div class="dialog-actions"><button class="btn primary" id="dlgClose">关闭</button></div>';
+      '<div class="dialog-actions"><button class="btn" id="btnExportCsv">导出 CSV</button>' +
+      '<button class="btn primary" id="dlgClose">关闭</button></div>';
     $('overlay').hidden = false;
     $('dlgClose').onclick = closeDialog;
+    const exportBtn = $('btnExportCsv');
+    if (exportBtn) exportBtn.onclick = () => {
+      window.open(API + '/share/stats/export?token=' + encodeURIComponent(share.token), '_blank');
+    };
   } catch (e) { toast(e.message, 'err'); }
 }
 
