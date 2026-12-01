@@ -368,16 +368,19 @@ function renderShares() {
   emptyEl.hidden = true;
   listEl.innerHTML = items.map((s) => {
     const expText = s.expires_at ? ('有效期至 ' + fmtTime(s.expires_at)) : '永久有效';
-    const sub = (s.path || '') + ' · ' + expText + (s.expired ? ' · 已过期' : '');
+    const sub = (s.path || '') + ' · ' + expText +
+      ' · 访问 ' + (s.views || 0) + ' 次 · 下载 ' + (s.downloads || 0) + ' 次' +
+      (s.expired ? ' · 已过期' : '');
     return (
       '<div class="row share-row" data-token="' + escapeHtml(s.token) + '">' +
         '<label class="chk"><input type="checkbox" disabled></label>' +
         '<div class="name-cell">' + typeIconHtml(s) +
           '<div class="name-main"><span class="name-text">' + escapeHtml(s.name || '未命名') + '</span>' +
           '<span class="name-sub">' + escapeHtml(sub) + '</span></div></div>' +
-        '<span class="size-cell">' + (s.downloads || 0) + ' 次</span>' +
+        '<span class="size-cell">' + (s.downloads || 0) + ' 下载</span>' +
         '<span class="time-cell">' + (s.expires_at ? fmtTime(s.expires_at) : '永久') + '</span>' +
         '<span class="ops-cell">' +
+          '<button class="icon-btn" data-act="stats" title="访问统计"><svg><use href="#i-list"/></svg></button>' +
           '<button class="icon-btn" data-act="copy" title="复制分享链接"><svg><use href="#i-link"/></svg></button>' +
           '<button class="icon-btn" data-act="revoke" title="取消分享"><svg><use href="#i-trash"/></svg></button>' +
         '</span>' +
@@ -1112,6 +1115,29 @@ function showShareLink(share, password, maxDownloads) {
   $('dlgClose').onclick = () => { closeDialog(); load(); };
 }
 
+async function actionShareStats(share) {
+  try {
+    const j = await api(API + '/share/stats?token=' + encodeURIComponent(share.token));
+    const st = j.stats || {};
+    const kindText = { view: '访问', download: '下载' };
+    const rows = (st.accesses || []).slice().reverse().map((a) =>
+      '<div class="stat-row"><span>' + fmtTime(a.at) + '</span>' +
+      '<span>' + (kindText[a.kind] || a.kind) + '</span>' +
+      '<span class="stat-ip">' + escapeHtml(a.ip || '-') + '</span></div>').join('');
+    const d = $('dialog');
+    d.innerHTML =
+      '<h3>「' + escapeHtml(share.name || '未命名') + '」访问统计</h3>' +
+      '<div class="stat-sum"><div><b>' + (st.views || 0) + '</b><span>访问</span></div>' +
+      '<div><b>' + (st.downloads || 0) + '</b><span>下载</span></div>' +
+      '<div><b>' + (st.last_access ? fmtTime(st.last_access) : '—') + '</b><span>最近访问</span></div></div>' +
+      (rows ? '<div class="stat-list">' + rows + '</div>' : '<p>还没有访问记录</p>') +
+      '<p class="sys-note" style="margin-top:10px">IP 只显示到网段；记录保留最近 50 条。</p>' +
+      '<div class="dialog-actions"><button class="btn primary" id="dlgClose">关闭</button></div>';
+    $('overlay').hidden = false;
+    $('dlgClose').onclick = closeDialog;
+  } catch (e) { toast(e.message, 'err'); }
+}
+
 async function copyShareLink(share) {
   const url = location.origin + share.url;
   try { await navigator.clipboard.writeText(url); toast('分享链接已复制', 'ok'); }
@@ -1604,6 +1630,7 @@ function bindEvents() {
       if (btn) {
         e.stopPropagation();
         if (btn.getAttribute('data-act') === 'copy') copyShareLink(share);
+        else if (btn.getAttribute('data-act') === 'stats') actionShareStats(share);
         else if (btn.getAttribute('data-act') === 'revoke') revokeShare(share);
       } else {
         copyShareLink(share);

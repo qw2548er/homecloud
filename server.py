@@ -44,7 +44,7 @@ STATIC_DIR = os.path.join(APP_DIR, "static")
 TRASH = ".trash"
 SHARES_FILE = ".shares.json"
 CHUNK = 1 << 20
-VERSION = "1.6.1"
+VERSION = "1.6.2"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -508,6 +508,9 @@ class AuthManager:
             settings["users"] = users = {}
         self.users = users
         self._lock = threading.Lock()
+        if not auth.get("local_token"):
+            auth["local_token"] = secrets.token_hex(24)
+            self._save()
 
     def _save(self):
         auth = self.settings.setdefault("auth", {})
@@ -522,6 +525,9 @@ class AuthManager:
 
     def multi_user(self):
         return bool(self.users)
+
+    def local_token(self):
+        return str(self.settings.get("auth", {}).get("local_token") or "")
 
     def set_password(self, password):
         auth = self.settings.setdefault("auth", {})
@@ -870,6 +876,14 @@ def share_page_html(share, files, token):
     zip_btn = ""
     if share.get("is_dir") and len(files) > 1:
         zip_btn = '<a class="btn" href="/s/%s/download?zip=1">打包下载全部</a>' % token
+    stats_bits = []
+    views = int(share.get("views") or 0)
+    if views:
+        stats_bits.append("已被访问 %d 次" % views)
+    downloads = int(share.get("downloads") or 0)
+    if downloads:
+        stats_bits.append("已下载 %d 次" % downloads)
+    stats_line = (" · " + " · ".join(stats_bits)) if stats_bits else ""
     return (
         "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -877,8 +891,8 @@ def share_page_html(share, files, token):
         "<div class='card'><div class='head'><div class='logo'>%s</div>"
         "<div><div class='title'>%s</div><div class='meta'>%s · 有效期 %s</div></div></div>"
         "<div class='body'><div class='bar'>%s</div><ul>%s</ul></div>"
-        "<div class='foot'>来自「我的云盘」· 自己家的网盘，不花一分钱</div></div></body></html>"
-    ) % (name, SHARE_CSS, SHARE_LOGO, name, meta, exp, zip_btn, "".join(rows))
+        "<div class='foot'>来自「我的云盘」· 自己家的网盘，不花一分钱%s</div></div></body></html>"
+    ) % (name, SHARE_CSS, SHARE_LOGO, name, meta, exp, zip_btn, "".join(rows), stats_line)
 
 
 def share_error_html(msg):
@@ -1346,12 +1360,53 @@ class Cloud:
                     return out
         return out
 
-    def bump_share_download(self, token):
+    def record_share_access(self, token, kind, ip="", ua=""):
         with self.shares_lock:
             shares = self._load_shares()
-            if token in shares:
-                shares[token]["downloads"] = int(shares[token].get("downloads", 0)) + 1
-                self._save_shares(shares)
+            rec = shares.get(token)
+            if not rec:
+                return
+            now = int(time.time())
+            if kind == "download":
+                rec["downloads"] = int(rec.get("downloads", 0)) + 1
+            elif kind == "view":
+                rec["views"] = int(rec.get("views", 0)) + 1
+            rec["last_access"] = now
+            accesses = rec.get("accesses")
+            if not isinstance(accesses, list):
+                accesses = []
+            accesses.append({"at": now, "kind": kind, "ip": str(ip or "")[:45],
+                             "ua": str(ua or "")[:100]})
+            rec["accesses"] = accesses[-50:]
+            self._save_shares(shares)
+
+    def bump_share_download(self, token, ip="", ua=""):
+        self.record_share_access(token, "download", ip, ua)
+
+    @staticmethod
+    def mask_ip(ip):
+        ip = str(ip or "")
+        if not ip:
+            return ""
+        if ":" in ip:
+            parts = ip.split(":")
+            return ":".join(parts[:3]) + ":…"
+        parts = ip.split(".")
+        if len(parts) == 4:
+            return ".".join(parts[:3]) + ".*"
+        return ip
+
+    def share_stats(self, share):
+        accesses = []
+        for item in (share.get("accesses") or [])[-30:]:
+            accesses.append({"at": item.get("at") or 0,
+                             "kind": item.get("kind") or "",
+                             "ip": self.mask_ip(item.get("ip")),
+                             "ua": str(item.get("ua") or "")[:60]})
+        return {"views": int(share.get("views") or 0),
+                "downloads": int(share.get("downloads") or 0),
+                "last_access": share.get("last_access") or 0,
+                "accesses": accesses}
 
     def zip_dir(self, rel):
         abs_p, rel_norm = self.safe(rel)
@@ -1414,6 +1469,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def authorized(self):
         auth = self.cloud.auth
+        if auth is not None:
+            given = self.headers.get("X-HC-Local") or ""
+            token = auth.local_token()
+            if given and token and hmac.compare_digest(given, token):
+                self.cloud.set_scope("")
+                return True
         if auth is None or not auth.enabled():
             self.cloud.set_scope("")
             return True
@@ -2040,6 +2101,13 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/shares":
                 return self.json({"ok": True, "shares": self.cloud.list_shares(),
                                   "usage": self.cloud.usage()})
+            if path == "/api/share/stats":
+                token = (q.get("token") or [""])[0]
+                share = self.cloud.get_share(token)
+                if not share:
+                    raise ValueError("分享不存在或已过期")
+                return self.json({"ok": True, "stats": self.cloud.share_stats(share),
+                                  "token": token})
 
             if path == "/api/list":
                 rel, entries = self.cloud.list_dir(q.get("path", [""])[0])
@@ -2124,6 +2192,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_share_password_page(share)
         if is_dl:
             return self.handle_share_download(share, q)
+        self.cloud.record_share_access(token, "view", self.client_address[0],
+                                       self.headers.get("User-Agent") or "")
+        share = self.cloud.get_share(token) or share
         return self.send_share_page(share)
 
     def send_share_error(self, msg):
@@ -2191,7 +2262,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_share_error("文件夹不存在")
             tmp_name, zname = got
             try:
-                self.cloud.bump_share_download(token)
+                self.cloud.bump_share_download(token, self.client_address[0], self.headers.get("User-Agent") or "")
                 return self.send_fs_file(tmp_name, download=zname)
             finally:
                 try:
@@ -2208,9 +2279,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail("路径不合法", 400)
             if not os.path.isfile(target):
                 return self.fail("文件不存在", 404)
-            self.cloud.bump_share_download(token)
+            self.cloud.bump_share_download(token, self.client_address[0], self.headers.get("User-Agent") or "")
             return self.send_fs_file(target, download=os.path.basename(target))
-        self.cloud.bump_share_download(token)
+        self.cloud.bump_share_download(token, self.client_address[0], self.headers.get("User-Agent") or "")
         return self.send_fs_file(base, download=os.path.basename(base))
 
     def do_POST(self):

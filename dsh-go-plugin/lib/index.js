@@ -1,23 +1,57 @@
-// HomeCloud（我的云盘）dsh-go 插件：输入框上方的状态条 + 一个原生面板，
-// 数据来自手机本机的云盘服务 http://127.0.0.1:8899。
+// HomeCloud（我的云盘）dsh-go 插件：状态条 + 三个面板（概览 / 离线下载任务 / 相册备份）
+// 数据来自手机本机云盘服务 http://127.0.0.1:8899，用 settings.json 里的本机令牌鉴权。
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
 export const name = 'local-homecloud'
 
 const BASE = 'http://127.0.0.1:8899'
 const REFRESH_MS = 30_000
+const SETTINGS = path.join(process.env.HOME || os.homedir(), '.homecloud', 'settings.json')
 
 let last = { lan: BASE + '/', tunnel: '' }
+let tokenCache = { value: '', mtime: 0 }
 
 function isZh(locale) {
   return !String(locale || '').startsWith('en')
 }
 
-async function getJSON(path, timeoutMs = 2500) {
+function localToken() {
+  try {
+    const st = fs.statSync(SETTINGS)
+    if (st.mtimeMs !== tokenCache.mtime) {
+      const conf = JSON.parse(fs.readFileSync(SETTINGS, 'utf8'))
+      tokenCache = { value: String((conf.auth || {}).local_token || ''), mtime: st.mtimeMs }
+    }
+  } catch (e) { /* 读不到设置就匿名请求，服务没开密码时也能用 */ }
+  return tokenCache.value
+}
+
+async function apiGet(pathname, timeoutMs = 2500) {
   try {
     const ctrl = new AbortController()
     const timer = setTimeout(() => ctrl.abort(), timeoutMs)
-    const res = await fetch(BASE + path, { signal: ctrl.signal })
+    const headers = {}
+    const token = localToken()
+    if (token) headers['X-HC-Local'] = token
+    const res = await fetch(BASE + pathname, { headers, signal: ctrl.signal })
     clearTimeout(timer)
     if (!res.ok) return { error: 'HTTP ' + res.status }
+    return await res.json()
+  } catch (e) {
+    return { error: String((e && e.message) || e) }
+  }
+}
+
+async function apiPost(pathname, body) {
+  try {
+    const headers = { 'Content-Type': 'application/json' }
+    const token = localToken()
+    if (token) headers['X-HC-Local'] = token
+    const res = await fetch(BASE + pathname, {
+      method: 'POST', headers, body: JSON.stringify(body || {}),
+    })
     return await res.json()
   } catch (e) {
     return { error: String((e && e.message) || e) }
@@ -32,19 +66,60 @@ function fmtSize(n) {
   return (v / 1024 / 1024 / 1024).toFixed(1) + ' GB'
 }
 
+function stateLabel(state, zh) {
+  const map = zh
+    ? { waiting: '等待中', running: '进行中', done: '已完成', error: '失败', canceled: '已取消' }
+    : { waiting: 'Waiting', running: 'Running', done: 'Done', error: 'Failed', canceled: 'Canceled' }
+  return map[state] || state || ''
+}
+
+function poll(fn, emit) {
+  let stopped = false
+  const tick = async () => { if (!stopped) { const v = await fn(); if (!stopped) emit(v) } }
+  tick()
+  const timer = setInterval(tick, REFRESH_MS)
+  return () => { stopped = true; clearInterval(timer) }
+}
+
+const actions = {
+  'hc-copy': (scope, event) => ({
+    copy: last.lan,
+    toast: isZh(event && event.locale) ? '已复制云盘地址' : 'Address copied',
+  }),
+  'hc-open': (scope, event) => {
+    if (last.tunnel && last.tunnel.startsWith('https://')) return { link: last.tunnel }
+    return { toast: isZh(event && event.locale) ? '还没有公网地址，先用复制地址' : 'No public URL yet' }
+  },
+  'hc-open-downloads': () => ({ open: 'panel:hc-downloads' }),
+  'hc-open-photo': () => ({ open: 'panel:hc-photo' }),
+  'hc-refresh': () => ({ refresh: true }),
+  'hc-task-copy': (scope, event) => ({
+    copy: last.lan + '#/offline',
+    toast: isZh(event && event.locale) ? '已复制离线下载页地址' : 'Page link copied',
+  }),
+  'hc-photo-copy': (scope, event) => ({
+    copy: last.lan + '#/system',
+    toast: isZh(event && event.locale) ? '已复制云盘地址' : 'Address copied',
+  }),
+  'hc-photo-run': () => {
+    apiPost('/api/photo', { action: 'run' })
+    return { toast: '已通知云盘开始备份' }
+  },
+}
+
 export function apply(ctx) {
   ctx.inject(['dshGo'], (ctx) => {
-    // 输入框上方状态条：点一下开面板
+    // ---------- 输入框上方状态条 ----------
     ctx.dshGo.strip('hc-strip', (scope, emit, caps) => {
       const zh = isZh(caps && caps.locale)
       let stopped = false
       const tick = async () => {
-        const ping = await getJSON('/api/ping')
+        const ping = await apiGet('/api/ping')
         if (stopped) return
         if (!ping || ping.error) {
           emit({ text: zh ? '云盘未运行' : 'Cloud offline', tone: 'warn' })
         } else if (ping.auth_required) {
-          emit({ text: zh ? '云盘 · 需要密码' : 'Cloud · locked' })
+          emit({ text: zh ? '云盘 · 需登录' : 'Cloud · locked' })
         } else {
           emit({ text: zh ? `云盘 ${ping.version} 运行中` : `Cloud ${ping.version} on` })
         }
@@ -54,7 +129,7 @@ export function apply(ctx) {
       return () => { stopped = true; clearInterval(timer) }
     })
 
-    // 面板：状态 + 一键复制地址 / 公网打开
+    // ---------- 概览面板 ----------
     ctx.dshGo.panel('hc-panel', {
       view: (scope, caps) => {
         const zh = isZh(caps && caps.locale)
@@ -72,54 +147,38 @@ export function apply(ctx) {
               ],
             },
             {
-              type: 'progress',
-              value: { $: 'data.usedPct' },
-              max: 100,
-              label: zh ? '已用空间' : 'Used',
-              caption: { $: 'data.usageCaption' },
+              type: 'progress', value: { $: 'data.usedPct' }, max: 100,
+              label: zh ? '已用空间' : 'Used', caption: { $: 'data.usageCaption' },
             },
             { type: 'callout', text: { $: 'data.note' }, tone: 'info' },
             {
               type: 'actions',
               items: [
                 { label: zh ? '复制地址' : 'Copy URL', action: 'hc-copy', icon: 'copy', style: 'primary' },
+                { label: zh ? '离线任务' : 'Downloads', action: 'hc-open-downloads', icon: 'download' },
+                { label: zh ? '相册备份' : 'Photo backup', action: 'hc-open-photo', icon: 'image' },
                 { label: zh ? '公网打开' : 'Open public', action: 'hc-open', icon: 'globe' },
-                { label: zh ? '刷新' : 'Refresh', action: 'hc-refresh', icon: 'refresh' },
               ],
             },
           ],
         }
       },
       data: (scope, emit, caps) => {
-        let stopped = false
-        const tick = async () => {
-          const ping = await getJSON('/api/ping')
-          if (stopped) return
+        const zh = isZh(caps && caps.locale)
+        return poll(async () => {
+          const ping = await apiGet('/api/ping')
           if (!ping || ping.error) {
-            emit({
-              state: isZh(caps && caps.locale) ? '未运行' : 'Offline',
-              version: '—', storage: '—', port: '—', usedPct: 0,
-              usageCaption: '云盘服务没启动',
-              note: isZh(caps && caps.locale)
-                ? '在手机上启动云盘服务后，这里会自动连上。'
-                : 'Start the HomeCloud service on the phone and this page will reconnect.',
-            })
-            return
+            return { state: zh ? '未运行' : 'Offline', version: '—', storage: '—', port: '—',
+              usedPct: 0, usageCaption: '云盘服务没启动',
+              note: zh ? '在手机上启动云盘服务后，这里会自动连上。' : 'Start the cloud service on the phone.' }
           }
           if (ping.auth_required) {
-            emit({
-              state: isZh(caps && caps.locale) ? '需要密码' : 'Locked',
-              version: ping.version, storage: '—', port: '8899', usedPct: 0,
-              usageCaption: '登录浏览器后可见',
-              note: isZh(caps && caps.locale)
-                ? '云盘开了访问密码：先在浏览器登录一次，再回来刷新。'
-                : 'The drive has a password; sign in from a browser first, then refresh here.',
-            })
-            return
+            return { state: zh ? '需要密码' : 'Locked', version: ping.version, storage: '—',
+              port: '8899', usedPct: 0, usageCaption: '登录浏览器后可见',
+              note: zh ? '云盘开了访问密码，先在浏览器登录一次再回来刷新。' : 'Sign in from a browser first.' }
           }
-          const sys = await getJSON('/api/system')
-          const usage = await getJSON('/api/usage')
-          if (stopped) return
+          const sys = await apiGet('/api/system')
+          const usage = await apiGet('/api/usage')
           const system = (sys && sys.system) || {}
           const port = system.port || 8899
           const addrs = Array.isArray(system.addresses) ? system.addresses : []
@@ -128,43 +187,140 @@ export function apply(ctx) {
           const tunnel = system.tunnel || {}
           last.tunnel = tunnel.state === 'running' && tunnel.url ? tunnel.url : ''
           const u = (usage && usage.usage) || {}
-          emit({
-            state: isZh(caps && caps.locale) ? '运行中' : 'Running',
+          return {
+            state: zh ? '运行中' : 'Running',
             version: ping.version || '—',
             port: String(port),
             storage: `${fmtSize(u.used)} / ${fmtSize(u.total)}`,
             usedPct: u.total ? Math.max(0, Math.min(100, Math.round((u.used / u.total) * 100))) : 0,
-            usageCaption: `${isZh(caps && caps.locale) ? '剩余' : 'free'} ${fmtSize(u.free)} · ${u.files || 0} ${isZh(caps && caps.locale) ? '个文件' : 'files'}`,
+            usageCaption: `${zh ? '剩余' : 'free'} ${fmtSize(u.free)} · ${u.files || 0} ${zh ? '个文件' : 'files'}`,
             note: last.tunnel
-              ? (isZh(caps && caps.locale)
-                ? '公网地址已开启，点「公网打开」在浏览器里访问。'
-                : 'Public tunnel is on; tap “Open public” to browse it.')
-              : (isZh(caps && caps.locale)
-                ? '点「复制地址」粘到手机浏览器里打开云盘。'
-                : 'Tap “Copy URL” and paste it into the phone browser.'),
-          })
-        }
-        tick()
-        const timer = setInterval(tick, REFRESH_MS)
-        return () => { stopped = true; clearInterval(timer) }
+              ? (zh ? '公网地址已开启，点「公网打开」在浏览器里访问。' : 'Public tunnel is on; tap “Open public”.')
+              : (zh ? '点「复制地址」粘到手机浏览器里打开云盘。' : 'Tap “Copy URL” and paste it into the browser.'),
+          }
+        }, emit)
       },
-      actions: {
-        'hc-copy': (scope, event) => ({
-          copy: last.lan,
-          toast: isZh(event && event.locale) ? '已复制云盘地址' : 'Address copied',
-        }),
-        'hc-open': (scope, event) => {
-          if (last.tunnel && last.tunnel.startsWith('https://')) {
-            return { link: last.tunnel }
+      actions,
+    })
+
+    // ---------- 离线下载任务面板 ----------
+    ctx.dshGo.panel('hc-downloads', {
+      view: (scope, caps) => {
+        const zh = isZh(caps && caps.locale)
+        return {
+          type: 'stack',
+          title: zh ? '离线下载任务' : 'Downloads',
+          children: [
+            {
+              type: 'keyValue',
+              items: [
+                { label: zh ? '下载任务' : 'Downloads', value: { $: 'data.offlineCount' } },
+                { label: zh ? '解压任务' : 'Extract', value: { $: 'data.extractCount' } },
+              ],
+            },
+            { type: 'list', items: { $: 'data.items' } },
+            { type: 'callout', text: { $: 'data.note' }, tone: 'info' },
+            {
+              type: 'actions',
+              items: [
+                { label: zh ? '刷新' : 'Refresh', action: 'hc-refresh', icon: 'refresh', style: 'primary' },
+                { label: zh ? '复制页面地址' : 'Copy link', action: 'hc-task-copy', icon: 'copy' },
+              ],
+            },
+          ],
+        }
+      },
+      data: (scope, emit, caps) => {
+        const zh = isZh(caps && caps.locale)
+        return poll(async () => {
+          const j = await apiGet('/api/tasks')
+          if (!j || j.error) {
+            return { offlineCount: '—', extractCount: '—', items: [],
+              note: zh ? '连不上云盘服务，先在手机上启动它。' : 'Cannot reach the cloud service.' }
+          }
+          const off = (j.tasks && j.tasks.offline) || []
+          const ext = (j.tasks && j.tasks.extract) || []
+          const items = []
+          for (const t of off.slice(0, 6)) {
+            const pct = t.total ? Math.round((t.done / t.total) * 100) : 0
+            items.push({
+              title: (t.mode === 'bt' ? '🧲 ' : '🌐 ') + (t.name || t.url || ''),
+              subtitle: `${stateLabel(t.state, zh)}` + (t.state === 'running' || t.state === 'waiting' ? ` · ${pct}%` : '') +
+                (t.error ? ` · ${t.error}` : ''),
+              trailing: t.total ? fmtSize(t.total) : '',
+            })
+          }
+          for (const t of ext.slice(0, 3)) {
+            items.push({ title: '📦 ' + (t.name || ''), subtitle: (zh ? '解压 · ' : 'Extract · ') + stateLabel(t.state, zh) })
           }
           return {
-            toast: isZh(event && event.locale)
-              ? '还没有公网地址，先用复制地址'
-              : 'No public URL yet; copy the address instead',
+            offlineCount: String(off.length),
+            extractCount: String(ext.length),
+            items,
+            note: items.length
+              ? (zh ? '最近任务如上，点「刷新」更新；完整页面用「复制页面地址」。' : 'Recent tasks above; use “Copy link” for the full page.')
+              : (zh ? '还没有任务，去云盘「离线下载」页粘贴链接。' : 'No tasks yet.'),
           }
-        },
-        'hc-refresh': () => ({ refresh: true }),
+        }, emit)
       },
+      actions,
+    })
+
+    // ---------- 相册备份面板 ----------
+    ctx.dshGo.panel('hc-photo', {
+      view: (scope, caps) => {
+        const zh = isZh(caps && caps.locale)
+        return {
+          type: 'stack',
+          title: zh ? '相册自动备份' : 'Photo backup',
+          children: [
+            {
+              type: 'keyValue',
+              items: [
+                { label: zh ? '状态' : 'Status', value: { $: 'data.enabled' } },
+                { label: zh ? '来源' : 'Source', value: { $: 'data.src' } },
+                { label: zh ? '存到' : 'Target', value: { $: 'data.dest' } },
+                { label: zh ? '间隔' : 'Interval', value: { $: 'data.interval' } },
+              ],
+            },
+            { type: 'callout', text: { $: 'data.lastResult' }, tone: 'info' },
+            { type: 'callout', text: { $: 'data.note' }, tone: 'info' },
+            {
+              type: 'actions',
+              items: [
+                { label: zh ? '立即备份' : 'Backup now', action: 'hc-photo-run', icon: 'refresh', style: 'primary' },
+                { label: zh ? '刷新' : 'Refresh', action: 'hc-refresh', icon: 'refresh' },
+                { label: zh ? '复制地址' : 'Copy URL', action: 'hc-photo-copy', icon: 'copy' },
+              ],
+            },
+          ],
+        }
+      },
+      data: (scope, emit, caps) => {
+        const zh = isZh(caps && caps.locale)
+        return poll(async () => {
+          const j = await apiGet('/api/photo')
+          if (!j || j.error) {
+            return { enabled: '—', src: '—', dest: '—', interval: '—',
+              lastResult: zh ? '连不上云盘服务' : 'Cannot reach the cloud service',
+              note: zh ? '先在手机上启动云盘服务。' : 'Start the cloud service first.' }
+          }
+          const p = j.photo || {}
+          return {
+            enabled: p.enabled ? (zh ? '已开启' : 'On') : (zh ? '未开启' : 'Off'),
+            src: p.src || '—',
+            dest: p.dest || '—',
+            interval: `${p.interval_minutes || 60} ${zh ? '分钟' : 'min'}`,
+            lastResult: p.running
+              ? (zh ? '正在备份…' : 'Running…')
+              : (p.last_result || (zh ? '还没跑过' : 'Never run')),
+            note: zh
+              ? '备份在云盘服务里跑，重复照片按 SHA1 跳过；配置在云盘「系统设置 → 应用」里改。'
+              : 'Backup runs inside the cloud service; configure it in the cloud settings page.',
+          }
+        }, emit)
+      },
+      actions,
     })
   })
 }

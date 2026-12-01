@@ -1,6 +1,6 @@
 {
   "name": "local-homecloud",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "main": "lib/index.js",
@@ -14,21 +14,76 @@
   },
   "dshGo": {
     "v": 1,
-    "title": { "zh": "我的云盘", "en": "HomeCloud" },
+    "title": {
+      "zh": "我的云盘",
+      "en": "HomeCloud"
+    },
     "icon": "cloud",
     "contributes": {
       "composer.strip": [
-        { "id": "hc-strip", "icon": "cloud", "panel": "hc-panel" }
+        {
+          "id": "hc-strip",
+          "icon": "cloud",
+          "panel": "hc-panel"
+        }
       ],
       "composer.tools": [
-        { "id": "hc-tool", "label": { "zh": "云盘", "en": "Cloud" }, "icon": "cloud", "panel": "hc-panel" }
+        {
+          "id": "hc-tool",
+          "label": {
+            "zh": "云盘",
+            "en": "Cloud"
+          },
+          "icon": "cloud",
+          "panel": "hc-panel"
+        },
+        {
+          "id": "hc-tool-downloads",
+          "label": {
+            "zh": "下载",
+            "en": "DL"
+          },
+          "icon": "download",
+          "panel": "hc-downloads"
+        }
       ],
       "panels": [
         {
           "id": "hc-panel",
-          "title": { "zh": "我的云盘", "en": "HomeCloud" },
+          "title": {
+            "zh": "我的云盘",
+            "en": "HomeCloud"
+          },
           "icon": "cloud",
-          "placement": ["chat.panel", "features", "session.tab"]
+          "placement": [
+            "chat.panel",
+            "features",
+            "session.tab"
+          ]
+        },
+        {
+          "id": "hc-downloads",
+          "title": {
+            "zh": "离线下载任务",
+            "en": "Downloads"
+          },
+          "icon": "download",
+          "placement": [
+            "features",
+            "chat.panel"
+          ]
+        },
+        {
+          "id": "hc-photo",
+          "title": {
+            "zh": "相册自动备份",
+            "en": "Photo backup"
+          },
+          "icon": "image",
+          "placement": [
+            "features",
+            "chat.panel"
+          ]
         }
       ]
     }

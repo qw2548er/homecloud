@@ -58,10 +58,11 @@ elsewhere. Add a password with `python3 server.py --password secret`.
 - **Multi-user**: add regular accounts with their own directories and optional read-only mode
 - **Photo auto-backup**: configure source dir and interval in System settings; incremental with SHA1 dedupe
 - **Share password**: optional extract code and download limit (max 1 = one-time link)
+- **Share stats**: view/download counters and recent access log (IP masked), shown in “My shares”
 - **Offline download**: one page for direct URL downloads (resumable) and BT / magnet (via aria2)
 - **Online extract**: unzip zip / tar / 7z / rar to a sibling folder with path-traversal protection
 - **System settings**: grouped tabs (overview / network / account / apps)
-- **Phone entry**: installable PWA; a dsh-go plugin entry will follow
+- **Phone entry**: installable PWA plus a dsh-go plugin (status strip + overview / downloads / photo-backup panels)
 - **WebDAV**: `/webdav` endpoint, mount the drive in macOS Finder / Windows / Android file managers
 - Responsive on mobile browsers
 

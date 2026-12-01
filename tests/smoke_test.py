@@ -244,10 +244,15 @@ def main():
         share_cookie = (r.headers.get("Set-Cookie") or "").split(";")[0]
     check("share unlock", "share_" in share_cookie)
     share_headers = {"Cookie": share_cookie}
+    page = req("/s/" + share_token, headers=share_headers)[1].decode("utf-8", "ignore")
+    check("share unlocked page", "请输入提取码" not in page)
     st, raw = req("/s/" + share_token + "/download", headers=share_headers)
     check("share download", raw == b"share password body")
     st, raw = req("/s/" + share_token + "/download", headers=share_headers)
     check("share download limit", "次数已经用完" in raw.decode("utf-8", "ignore"))
+    stats = jreq("/api/share/stats?token=" + share_token).get("stats", {})
+    check("share stats views", int(stats.get("views") or 0) >= 1)
+    check("share stats downloads", int(stats.get("downloads") or 0) >= 1)
     jreq("/api/share/delete", {"token": share_token})
     jreq("/api/delete", {"paths": ["pwshare.txt"]})
     jreq("/api/trash/empty", {})
