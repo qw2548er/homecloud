@@ -44,7 +44,7 @@ STATIC_DIR = os.path.join(APP_DIR, "static")
 TRASH = ".trash"
 SHARES_FILE = ".shares.json"
 CHUNK = 1 << 20
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -742,7 +742,8 @@ def _hash_password(password, salt_hex):
 def photo_backup_defaults():
     return {"enabled": False, "src": "/sdcard/DCIM/Camera", "dest": "手机相册",
             "interval_minutes": 60, "last_run": 0, "last_result": "", "running": False,
-            "history": [], "exclude": ""}
+            "history": [], "exclude": "", "types": ["image", "video"],
+            "delete_after": False}
 
 
 def photo_backup_settings():
@@ -762,6 +763,11 @@ def photo_backup_status():
     history = photo.get("history")
     out["history"] = history if isinstance(history, list) else []
     out["exclude"] = str(photo.get("exclude") or "")
+    types = photo.get("types")
+    if not isinstance(types, list) or not types:
+        types = ["image", "video"]
+    out["types"] = [t for t in types if t in ("image", "video", "file")]
+    out["delete_after"] = bool(photo.get("delete_after"))
     return out
 
 
@@ -784,6 +790,11 @@ def photo_backup_run(cloud):
                 result = "来源目录不存在：%s" % src
             else:
                 cmd = [sys.executable, script, "--src", src, "--dest", dest]
+                types = photo.get("types")
+                if isinstance(types, list) and types:
+                    cmd += ["--types", ",".join(str(t) for t in types)]
+                if photo.get("delete_after"):
+                    cmd += ["--delete-after"]
                 exclude = str(photo.get("exclude") or "").strip()
                 if exclude:
                     cmd += ["--exclude", exclude]
@@ -828,6 +839,21 @@ def photo_backup_update(data, cloud):
             photo["dest"] = str(data.get("dest") or "").strip().strip("/") or "手机相册"
         if "exclude" in data:
             photo["exclude"] = str(data.get("exclude") or "").strip()[:300]
+        if "types" in data:
+            raw = data.get("types")
+            if isinstance(raw, str):
+                raw = raw.split(",")
+            picked = []
+            if isinstance(raw, list):
+                for item in raw:
+                    item = str(item).strip().lower()
+                    if item in ("image", "video", "file") and item not in picked:
+                        picked.append(item)
+            if not picked:
+                raise ValueError("至少勾选一种备份类型（图片 / 视频 / 文件）")
+            photo["types"] = picked
+        if "delete_after" in data:
+            photo["delete_after"] = bool(data.get("delete_after"))
         if "interval_minutes" in data:
             try:
                 photo["interval_minutes"] = max(5, int(data.get("interval_minutes")))
@@ -2572,6 +2598,31 @@ class Handler(BaseHTTPRequestHandler):
                 data = self.read_json()
                 set_autostart(self.server, bool(data.get("enabled")))
                 return self.ok(autostart=system_status(self.server)["autostart"])
+            if path == "/api/system/root":
+                self.require_admin()
+                data = self.read_json()
+                target = os.path.expanduser(str(data.get("root") or "").strip())
+                if not target or not os.path.isabs(target):
+                    raise ValueError("请填绝对路径，例如 /sdcard/我的云盘 或 /mnt/pc/云盘")
+                try:
+                    os.makedirs(target, exist_ok=True)
+                    probe = os.path.join(target, ".hc-write-test")
+                    with open(probe, "w", encoding="utf-8") as f:
+                        f.write("ok")
+                    os.remove(probe)
+                except OSError as e:
+                    raise ValueError("目录不可写：%s" % e)
+                self.cloud._root = os.path.abspath(target)
+                self.cloud._scope_root = None
+                self.cloud._usage_cache = None
+                try:
+                    os.makedirs(os.path.join(self.cloud._root, TRASH), exist_ok=True)
+                except OSError:
+                    pass
+                settings = load_settings()
+                settings["root"] = self.cloud._root
+                save_settings(settings)
+                return self.ok(root=self.cloud._root, note="原目录里的文件不会自动迁移")
             if path == "/api/system/name":
                 self.require_admin()
                 data = self.read_json()

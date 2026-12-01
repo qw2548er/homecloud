@@ -117,6 +117,8 @@ def main():
     # 系统设置 / 开机自启
     info = jreq("/api/system")["system"]
     check("system info", bool(info.get("version")) and "tunnel" in info and "autostart" in info)
+    r = jreq("/api/system/root", {"root": info.get("root")})
+    check("storage root", r.get("ok") is True and r.get("root") == info.get("root"))
     check("masked addresses", all("ip_display" in a for a in info.get("addresses", [])))
     auto = jreq("/api/system/autostart", {"enabled": True})["autostart"]
     check("autostart enable", auto.get("hook_installed") is True)
@@ -238,6 +240,11 @@ def main():
     jreq("/api/photo", {"action": "save", "src": "/tmp/definitely-not-exist",
                         "dest": "photo-test", "interval_minutes": 30, "exclude": "Screenshots"})
     check("photo exclude", jreq("/api/photo")["photo"].get("exclude") == "Screenshots")
+    jreq("/api/photo", {"action": "save", "types": ["image"], "delete_after": True})
+    ph = jreq("/api/photo")["photo"]
+    check("photo types", ph.get("types") == ["image"])
+    check("photo delete_after", ph.get("delete_after") is True)
+    jreq("/api/photo", {"action": "save", "types": ["image", "video"], "delete_after": False})
     jreq("/api/photo", {"action": "run"})
     result = ""
     for _ in range(20):

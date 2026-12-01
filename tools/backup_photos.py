@@ -16,10 +16,9 @@ import shutil
 import sys
 import time
 
-MEDIA_EXT = {
-    "jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "bmp", "avif",
-    "mp4", "mov", "m4v", "3gp", "mkv",
-}
+IMAGE_EXT = {"jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "bmp", "avif", "tif", "tiff"}
+VIDEO_EXT = {"mp4", "mov", "m4v", "3gp", "mkv", "avi", "webm", "flv", "wmv", "ts"}
+MEDIA_EXT = IMAGE_EXT | VIDEO_EXT
 
 
 def sha1_of(path):
@@ -40,13 +39,29 @@ def main():
     ap.add_argument("--ext", default="", help="只看这些扩展名（逗号分隔），默认图片 + 视频")
     ap.add_argument("--flat", action="store_true", help="全部平铺到目标目录，不按年月建子目录")
     ap.add_argument("--exclude", default="", help="跳过名字里包含这些关键词的目录/文件（逗号分隔，比如 Screenshots,.tmp）")
+    ap.add_argument("--types", default="image,video",
+                    help="备份哪些类型：image,video,file 组合（逗号分隔），默认 image,video")
+    ap.add_argument("--delete-after", action="store_true",
+                    help="复制成功并校验后删除原文件（危险，默认关闭）")
     ap.add_argument("--dry-run", action="store_true", help="只打印会备份哪些，不实际复制")
     args = ap.parse_args()
     excludes = [e.strip().lower() for e in args.exclude.split(",") if e.strip()]
 
     if not os.path.isdir(args.src):
         sys.exit("来源目录不存在：%s" % args.src)
-    exts = {e.strip().lower() for e in args.ext.split(",") if e.strip()} or MEDIA_EXT
+    exts = {e.strip().lower() for e in args.ext.split(",") if e.strip()}
+    types = {t.strip().lower() for t in args.types.split(",") if t.strip()} or {"image", "video"}
+    types = {t for t in types if t in ("image", "video", "file")} or {"image", "video"}
+
+    def want(name):
+        ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+        if exts:
+            return ext in exts
+        if ext in IMAGE_EXT:
+            return "image" in types
+        if ext in VIDEO_EXT:
+            return "video" in types
+        return "file" in types
     os.makedirs(args.dest, exist_ok=True)
     print("来源:", args.src)
     print("目标:", args.dest)
@@ -68,8 +83,7 @@ def main():
         for fn in sorted(files):
             if any(x in fn.lower() for x in excludes):
                 continue
-            ext = fn.rsplit(".", 1)[-1].lower() if "." in fn else ""
-            if ext not in exts:
+            if not want(fn):
                 continue
             src = os.path.join(root, fn)
             try:
@@ -96,6 +110,12 @@ def main():
                 os.makedirs(sub, exist_ok=True)
                 shutil.copy2(src, target)
                 have.add(digest)
+                if args.delete_after:
+                    try:
+                        os.remove(src)
+                        print("  已删除原文件 " + src)
+                    except OSError as e:
+                        print("  删除原文件失败：%s" % e)
             added += 1
 
     print("\n完成：新增 %d 个，跳过重复 %d 个。" % (added, skipped))

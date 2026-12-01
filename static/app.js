@@ -717,7 +717,8 @@ function renderSystemCards() {
       '<div class="sys-subtitle">访问地址</div><div class="sys-addrs">' +
       (addrRows || '<div class="sys-empty">没检测到可用的网络地址</div>') + '</div>' +
       '<div class="sys-actions"><button class="btn" id="btnSysRefresh">刷新状态</button>' +
-      '<button class="btn" id="btnRenameCloud">修改名称</button></div>' +
+      '<button class="btn" id="btnRenameCloud">修改名称</button>' +
+      '<button class="btn" id="btnChangeRoot">更换存储目录</button></div>' +
     '</section>' +
     '<section class="sys-card" data-group="overview"><div class="sys-card-head">开机自启<span class="pill ' + (auto.enabled ? 'ok' : 'off') + '">' +
       (auto.enabled ? '已开启' : '未开启') + '</span></div>' +
@@ -762,6 +763,14 @@ function renderSystemCards() {
       '<input class="sys-input" id="photoSrc" placeholder="来源目录，如 /sdcard/DCIM/Camera" value="' + escapeHtml(photoInfo.src || '') + '">' +
       '<input class="sys-input" id="photoDest" placeholder="存到云盘的目录名" value="' + escapeHtml(photoInfo.dest || '') + '">' +
       '<input class="sys-input" id="photoExclude" placeholder="排除关键词，如 Screenshots,.tmp" value="' + escapeHtml(photoInfo.exclude || '') + '">' +
+      '<div class="sys-subtitle" style="flex-basis:100%">备份类型（可多选，至少一项）</div>' +
+      '<div class="chk-line" style="flex-basis:100%;gap:16px;flex-wrap:wrap">' +
+      [['photoTypeImage', '图片', 'image'], ['photoTypeVideo', '视频', 'video'], ['photoTypeFile', '文件（非图片/视频）', 'file']].map(([id, label, key]) =>
+        '<label class="chk-line" style="margin:0"><input type="checkbox" id="' + id + '"' +
+        (((photoInfo.types || ['image', 'video']).indexOf(key) >= 0) ? ' checked' : '') + '> ' + label + '</label>').join('') +
+      '</div>' +
+      '<label class="chk-line" style="flex-basis:100%;margin-top:2px"><input type="checkbox" id="photoDeleteAfter"' +
+      (photoInfo.delete_after ? ' checked' : '') + '> 备份成功后删除原文件（有风险，默认关）</label>' +
       '<select class="sys-input" id="photoInterval" style="min-width:100px;flex:none">' +
       [15, 30, 60, 180, 360, 720].map((m) => '<option value="' + m + '"' +
         ((Number(photoInfo.interval_minutes) === m) ? ' selected' : '') + '>' + m + ' 分钟</option>').join('') +
@@ -849,6 +858,8 @@ function renderSystemCards() {
   });
   const renameBtn = $('btnRenameCloud');
   if (renameBtn) renameBtn.onclick = actionRenameCloud;
+  const rootBtn = $('btnChangeRoot');
+  if (rootBtn) rootBtn.onclick = actionChangeRoot;
   const photoHistoryBtn = $('btnPhotoHistory');
   if (photoHistoryBtn) photoHistoryBtn.onclick = actionPhotoHistory;
   const photoSave = $('btnPhotoSave');
@@ -965,6 +976,34 @@ function actionRenameCloud() {
       if (brand) brand.textContent = j.name;
       $('loginTitle').textContent = j.name;
       toast('云盘名称已修改', 'ok');
+      await refreshSystem();
+      renderSystemCards();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+}
+
+function actionChangeRoot() {
+  const current = (state.system && state.system.root) || '/sdcard/我的云盘';
+  const d = $('dialog');
+  d.innerHTML =
+    '<h3>更换存储目录</h3>' +
+    '<p>填云盘数据要放的绝对路径：手机存储、外接 SD 卡，或电脑共享的挂载点（如 /mnt/pc/云盘）。</p>' +
+    '<input type="text" id="rootInput" value="' + escapeHtml(current) + '" placeholder="/sdcard/我的云盘">' +
+    '<label class="chk-line"><input type="checkbox" id="rootConfirm"> 我知道了：原目录里的文件不会自动迁移</label>' +
+    '<p class="sys-note">切换后新上传/下载的文件会进新目录；重启服务也会用新目录（开机自启读的是设置里的路径）。</p>' +
+    '<div class="dialog-actions"><button class="btn" id="dlgCancel">取消</button>' +
+    '<button class="btn primary" id="dlgOk">切换目录</button></div>';
+  $('overlay').hidden = false;
+  $('dlgCancel').onclick = closeDialog;
+  $('dlgOk').onclick = async () => {
+    if (!$('rootConfirm').checked) return toast('先勾选上面的提示', 'err');
+    try {
+      const j = await api(API + '/system/root', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ root: $('rootInput').value.trim() }),
+      });
+      closeDialog();
+      toast('存储目录已切换到 ' + j.root, 'ok');
       await refreshSystem();
       renderSystemCards();
     } catch (e) { toast(e.message, 'err'); }
@@ -1097,6 +1136,16 @@ async function photoAction(action) {
   if (destEl) body.dest = destEl.value.trim();
   const excludeEl = $('photoExclude');
   if (excludeEl) body.exclude = excludeEl.value.trim();
+  const typeMap = [['photoTypeImage', 'image'], ['photoTypeVideo', 'video'], ['photoTypeFile', 'file']];
+  const types = [];
+  for (const [id, key] of typeMap) {
+    const el = $(id);
+    if (el && el.checked) types.push(key);
+  }
+  if (!types.length) return toast('至少勾选一种备份类型（图片 / 视频 / 文件）', 'err');
+  body.types = types;
+  const delAfterEl = $('photoDeleteAfter');
+  if (delAfterEl) body.delete_after = delAfterEl.checked;
   if (intervalEl) body.interval_minutes = Number(intervalEl.value);
   try {
     const j = await api(API + '/photo', {
