@@ -393,6 +393,14 @@ a{color:inherit;text-decoration:none}
 .stat-row span:nth-child(2){min-width:34px;color:#2563eb}
 .stat-ip{color:#8b99ad;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
+.day-trend{display:flex;gap:4px;align-items:flex-end;background:#f8fafd;border:1px solid #eef3fa;
+  border-radius:9px;padding:12px 8px 6px;margin:6px 0 8px}
+.day-col{flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;min-width:0}
+.day-bars{height:54px;display:flex;align-items:flex-end;gap:2px;width:100%;justify-content:center}
+.day-bars i{width:5px;border-radius:2px;background:#4f8df9;min-height:2px}
+.day-bars i.dl{background:#2563eb}
+.day-col span{font-size:9px;color:#9aa8bd}
+
 /* ---------- 离线下载 / 任务 ---------- */
 .task-page{flex:1;min-height:0;overflow:auto;padding:20px 24px;background:#f7f9fd;
   display:flex;flex-direction:column;gap:14px}

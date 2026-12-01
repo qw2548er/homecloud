@@ -605,13 +605,15 @@ function renderSystemCards() {
   const tabsHtml = '<div class="sys-tabs">' + sysTabs.map(([k, l]) => '<button class="sys-tab' + (state.sysTab === k ? ' active' : '') + '" data-sys-tab="' + k + '">' + l + '</button>').join('') + '</div>';
   p.innerHTML = tabsHtml + '<div class="sys-grid">' +
     '<section class="sys-card" data-group="overview"><div class="sys-card-head">服务概览<span class="pill ok">运行中</span></div>' +
+      '<div class="sys-kv"><span>云盘名称</span><b id="sysNameVal">' + escapeHtml(sys.name || '我的云盘') + '</b></div>' +
       '<div class="sys-kv"><span>版本</span><b>v' + escapeHtml(sys.version) + '</b></div>' +
       '<div class="sys-kv"><span>运行时长</span><b>' + escapeHtml(fmtDuration(sys.uptime)) + '</b></div>' +
       '<div class="sys-kv"><span>存储目录</span><code>' + escapeHtml(sys.root) + '</code></div>' +
       '<div class="sys-kv"><span>监听端口</span><b>' + sys.port + '</b></div>' +
       '<div class="sys-subtitle">访问地址</div><div class="sys-addrs">' +
       (addrRows || '<div class="sys-empty">没检测到可用的网络地址</div>') + '</div>' +
-      '<div class="sys-actions"><button class="btn" id="btnSysRefresh">刷新状态</button></div>' +
+      '<div class="sys-actions"><button class="btn" id="btnSysRefresh">刷新状态</button>' +
+      '<button class="btn" id="btnRenameCloud">修改名称</button></div>' +
     '</section>' +
     '<section class="sys-card" data-group="overview"><div class="sys-card-head">开机自启<span class="pill ' + (auto.enabled ? 'ok' : 'off') + '">' +
       (auto.enabled ? '已开启' : '未开启') + '</span></div>' +
@@ -663,6 +665,7 @@ function renderSystemCards() {
       '<button class="btn ' + (photoInfo.enabled ? '' : 'primary') + '" id="btnPhotoToggle">' +
       (photoInfo.enabled ? '关闭自动备份' : '开启自动备份') + '</button>' +
       '<button class="btn" id="btnPhotoRun">立即备份</button>' +
+      '<button class="btn" id="btnPhotoHistory">备份记录</button>' +
       '</div></section>' +
     '<section class="sys-card" data-group="apps"><div class="sys-card-head">手机入口<span class="pill off">两种方式</span></div>' +
       '<div class="sys-kv"><span>方式一</span><b>添加到手机桌面（PWA）</b></div>' +
@@ -725,6 +728,13 @@ function renderSystemCards() {
   p.querySelectorAll('[data-del-user]').forEach((btn) => {
     btn.onclick = () => actionDeleteUser(btn.getAttribute('data-del-user'));
   });
+  p.querySelectorAll('[data-edit-user]').forEach((btn) => {
+    btn.onclick = () => actionEditUser(btn.getAttribute('data-edit-user'));
+  });
+  const renameBtn = $('btnRenameCloud');
+  if (renameBtn) renameBtn.onclick = actionRenameCloud;
+  const photoHistoryBtn = $('btnPhotoHistory');
+  if (photoHistoryBtn) photoHistoryBtn.onclick = actionPhotoHistory;
   const photoSave = $('btnPhotoSave');
   if (photoSave) photoSave.onclick = () => photoAction('save');
   const photoToggle = $('btnPhotoToggle');
@@ -767,12 +777,100 @@ function installPwa() {
   $('dlgOk').onclick = closeDialog;
 }
 
+function actionRenameCloud() {
+  const current = (state.system && state.system.name) || (state.ping && state.ping.name) || '我的云盘';
+  const d = $('dialog');
+  d.innerHTML =
+    '<h3>修改云盘名称</h3>' +
+    '<p>会显示在页面标题、侧栏和登录页上，1-24 个字。</p>' +
+    '<input type="text" id="cloudNameInput" maxlength="24" value="' + escapeHtml(current) + '">' +
+    '<div class="dialog-actions"><button class="btn" id="dlgCancel">取消</button>' +
+    '<button class="btn primary" id="dlgOk">保存</button></div>';
+  $('overlay').hidden = false;
+  setTimeout(() => { try { $('cloudNameInput').focus(); } catch (e) {} }, 30);
+  $('dlgCancel').onclick = closeDialog;
+  $('dlgOk').onclick = async () => {
+    const name = $('cloudNameInput').value.trim();
+    if (!name) return toast('名称不能为空', 'err');
+    try {
+      const j = await api(API + '/system/name', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name }),
+      });
+      closeDialog();
+      document.title = j.name;
+      const brand = document.querySelector('.brand-name');
+      if (brand) brand.textContent = j.name;
+      $('loginTitle').textContent = j.name;
+      toast('云盘名称已修改', 'ok');
+      await refreshSystem();
+      renderSystemCards();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+}
+
+async function actionPhotoHistory() {
+  try {
+    const j = await api(API + '/photo');
+    const photo = j.photo || {};
+    const history = (photo.history || []).slice().reverse();
+    const rows = history.map((h) =>
+      '<div class="stat-row"><span>' + fmtTime(h.at) + '</span>' +
+      '<span class="stat-ip" style="flex:1">' + escapeHtml(h.result || '') + '</span></div>').join('');
+    const d = $('dialog');
+    d.innerHTML =
+      '<h3>相册备份记录</h3>' +
+      '<div class="sys-kv"><span>状态</span><b>' + (photo.enabled ? '已开启' : '未开启') + '</b></div>' +
+      '<div class="sys-kv"><span>上次结果</span><span>' + escapeHtml(photo.last_result || '还没跑过') + '</span></div>' +
+      (rows ? '<div class="stat-list" style="margin-top:12px">' + rows + '</div>' : '<p>还没有记录</p>') +
+      '<p class="sys-note" style="margin-top:10px">只保留最近 30 次备份。</p>' +
+      '<div class="dialog-actions"><button class="btn primary" id="dlgClose">关闭</button></div>';
+    $('overlay').hidden = false;
+    $('dlgClose').onclick = closeDialog;
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+function actionEditUser(name) {
+  const users = (state.usersData && state.usersData.users) || [];
+  const user = users.find((u) => u.name === name) || { name, readonly: false };
+  const d = $('dialog');
+  d.innerHTML =
+    '<h3>编辑用户「' + escapeHtml(name) + '」</h3>' +
+    '<input type="text" id="editUserName" maxlength="24" value="' + escapeHtml(name) + '" placeholder="用户名">' +
+    '<input type="password" id="editUserPwd" placeholder="新密码（留空则不修改）" style="margin-top:10px">' +
+    '<label class="chk-line"><input type="checkbox" id="editUserRo"' + (user.readonly ? ' checked' : '') + '> 只读账号</label>' +
+    '<p class="sys-note">改名不影响目录和已登录的会话。</p>' +
+    '<div class="dialog-actions"><button class="btn" id="dlgCancel">取消</button>' +
+    '<button class="btn primary" id="dlgOk">保存</button></div>';
+  $('overlay').hidden = false;
+  $('dlgCancel').onclick = closeDialog;
+  $('dlgOk').onclick = async () => {
+    try {
+      const j = await api(API + '/users', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'update', name,
+          new_name: $('editUserName').value.trim() || name,
+          password: $('editUserPwd').value || '',
+          readonly: $('editUserRo').checked,
+        }),
+      });
+      closeDialog();
+      toast('用户已更新（新名称：' + j.name + '）', 'ok');
+      await refreshSystem();
+      renderSystemCards();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+}
+
 function renderUserRows(usersInfo) {
   const list = usersInfo.users || [];
   if (!list.length) return '<div class="sys-note">还没有普通用户</div>';
   return '<div class="user-list">' + list.map((u) =>
     '<div class="user-row"><span class="user-name">' + escapeHtml(u.name) + '</span>' +
     '<span class="user-root">目录：' + escapeHtml(u.root) + (u.readonly ? ' · 只读' : '') + '</span>' +
+    '<button class="icon-btn" data-edit-user="' + escapeHtml(u.name) + '" title="编辑用户">' +
+    '<svg><use href="#i-gear"/></svg></button>' +
     '<button class="icon-btn" data-del-user="' + escapeHtml(u.name) + '" title="删除用户">' +
     '<svg><use href="#i-trash"/></svg></button></div>').join('') + '</div>';
 }
@@ -1119,6 +1217,15 @@ async function actionShareStats(share) {
   try {
     const j = await api(API + '/share/stats?token=' + encodeURIComponent(share.token));
     const st = j.stats || {};
+    const daily = st.daily || [];
+    const maxDay = Math.max(1, ...daily.map((d) => Math.max(d.views || 0, d.downloads || 0)));
+    const trendHtml = daily.length
+      ? '<div class="day-trend">' + daily.map((d) =>
+        '<div class="day-col" title="' + d.date + '：访问 ' + (d.views || 0) + ' · 下载 ' + (d.downloads || 0) + '">' +
+        '<div class="day-bars"><i style="height:' + Math.max(2, Math.round((d.views || 0) / maxDay * 100)) + '%"></i>' +
+        '<i class="dl" style="height:' + Math.max(2, Math.round((d.downloads || 0) / maxDay * 100)) + '%"></i></div>' +
+        '<span>' + String(d.date || '').slice(5) + '</span></div>').join('') + '</div>'
+      : '';
     const kindText = { view: '访问', download: '下载' };
     const rows = (st.accesses || []).slice().reverse().map((a) =>
       '<div class="stat-row"><span>' + fmtTime(a.at) + '</span>' +
@@ -1130,6 +1237,8 @@ async function actionShareStats(share) {
       '<div class="stat-sum"><div><b>' + (st.views || 0) + '</b><span>访问</span></div>' +
       '<div><b>' + (st.downloads || 0) + '</b><span>下载</span></div>' +
       '<div><b>' + (st.last_access ? fmtTime(st.last_access) : '—') + '</b><span>最近访问</span></div></div>' +
+      trendHtml +
+      (trendHtml ? '<p class="sys-note" style="margin:-6px 0 10px">近 14 天：<b style="color:#4f8df9">访问</b> / <b style="color:#2563eb">下载</b></p>' : '') +
       (rows ? '<div class="stat-list">' + rows + '</div>' : '<p>还没有访问记录</p>') +
       '<p class="sys-note" style="margin-top:10px">IP 只显示到网段；记录保留最近 50 条。</p>' +
       '<div class="dialog-actions"><button class="btn primary" id="dlgClose">关闭</button></div>';

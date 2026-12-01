@@ -85,6 +85,16 @@
             "chat.panel"
           ]
         }
+      ],
+      "composer.actions": [
+        {
+          "id": "hc-transfer",
+          "label": {
+            "zh": "传输",
+            "en": "Tasks"
+          },
+          "icon": "download"
+        }
       ]
     }
   }

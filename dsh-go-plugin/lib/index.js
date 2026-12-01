@@ -118,8 +118,22 @@ export function apply(ctx) {
         if (stopped) return
         if (!ping || ping.error) {
           emit({ text: zh ? '云盘未运行' : 'Cloud offline', tone: 'warn' })
-        } else if (ping.auth_required) {
+          return
+        }
+        if (ping.auth_required) {
           emit({ text: zh ? '云盘 · 需登录' : 'Cloud · locked' })
+          return
+        }
+        let active = 0
+        const tasks = await apiGet('/api/tasks')
+        if (tasks && !tasks.error) {
+          const off = (tasks.tasks && tasks.tasks.offline) || []
+          const ext = (tasks.tasks && tasks.tasks.extract) || []
+          active = off.filter((t) => t.state === 'running' || t.state === 'waiting').length +
+            ext.filter((t) => t.state === 'running' || t.state === 'waiting').length
+        }
+        if (active > 0) {
+          emit({ text: zh ? `云盘 · ${active} 个任务` : `Cloud · ${active} tasks`, tone: 'info' })
         } else {
           emit({ text: zh ? `云盘 ${ping.version} 运行中` : `Cloud ${ping.version} on` })
         }
@@ -128,6 +142,9 @@ export function apply(ctx) {
       const timer = setInterval(tick, REFRESH_MS)
       return () => { stopped = true; clearInterval(timer) }
     })
+
+    // 「传输」胶囊：点开离线下载任务面板
+    ctx.dshGo.on('hc-transfer', () => ({ open: 'panel:hc-downloads' }))
 
     // ---------- 概览面板 ----------
     ctx.dshGo.panel('hc-panel', {

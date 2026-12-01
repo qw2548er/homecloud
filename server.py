@@ -44,7 +44,7 @@ STATIC_DIR = os.path.join(APP_DIR, "static")
 TRASH = ".trash"
 SHARES_FILE = ".shares.json"
 CHUNK = 1 << 20
-VERSION = "1.6.2"
+VERSION = "1.7.0"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -455,6 +455,7 @@ def system_status(httpd):
     settings = load_settings()
     return {
         "version": VERSION,
+        "name": httpd.cloud.name,
         "uptime": int(time.time() - httpd.started_at),
         "root": httpd.cloud.root,
         "port": httpd.server_address[1],
@@ -572,6 +573,33 @@ class AuthManager:
         self._save()
         return self.users[name]
 
+    def update_user(self, name, new_name=None, password=None, readonly=None):
+        user = self.users.get(name)
+        if not user:
+            raise ValueError("用户不存在")
+        final = (new_name or name).strip()
+        if final != name:
+            if not re.fullmatch(r"[A-Za-z0-9_\-\u4e00-\u9fa5]{1,24}", final):
+                raise ValueError("用户名只能用 1-24 位中英文/数字/_/-")
+            if final in self.users or final in ("admin", "管理员", self.ADMIN):
+                raise ValueError("用户名已存在")
+            self.users.pop(name)
+            user["name"] = final
+            self.users[final] = user
+            with self._lock:
+                self.sessions = {k: (final if v == name else v)
+                                 for k, v in self.sessions.items()}
+        if password:
+            if len(password) < 4:
+                raise ValueError("密码至少 4 位")
+            salt = secrets.token_hex(16)
+            user["salt"] = salt
+            user["hash"] = _hash_password(password, salt)
+        if readonly is not None:
+            user["readonly"] = bool(readonly)
+        self._save()
+        return final
+
     def delete_user(self, name):
         if name not in self.users:
             raise ValueError("用户不存在")
@@ -659,7 +687,8 @@ def _hash_password(password, salt_hex):
 
 def photo_backup_defaults():
     return {"enabled": False, "src": "/sdcard/DCIM/Camera", "dest": "手机相册",
-            "interval_minutes": 60, "last_run": 0, "last_result": "", "running": False}
+            "interval_minutes": 60, "last_run": 0, "last_result": "", "running": False,
+            "history": []}
 
 
 def photo_backup_settings():
@@ -673,9 +702,12 @@ def photo_backup_settings():
 
 def photo_backup_status():
     _settings, photo = photo_backup_settings()
-    return {key: photo.get(key) for key in ("enabled", "src", "dest",
-                                            "interval_minutes", "last_run",
-                                            "last_result", "running")}
+    out = {key: photo.get(key) for key in ("enabled", "src", "dest",
+                                           "interval_minutes", "last_run",
+                                           "last_result", "running")}
+    history = photo.get("history")
+    out["history"] = history if isinstance(history, list) else []
+    return out
 
 
 _photo_lock = threading.Lock()
@@ -706,6 +738,11 @@ def photo_backup_run(cloud):
         photo["running"] = False
         photo["last_run"] = int(time.time())
         photo["last_result"] = str(result)[:300]
+        history = photo.get("history")
+        if not isinstance(history, list):
+            history = []
+        history.append({"at": photo["last_run"], "result": str(result)[:300]})
+        photo["history"] = history[-30:]
         settings["photo"] = photo
         save_settings(settings)
         return photo
@@ -1377,7 +1414,7 @@ class Cloud:
                 accesses = []
             accesses.append({"at": now, "kind": kind, "ip": str(ip or "")[:45],
                              "ua": str(ua or "")[:100]})
-            rec["accesses"] = accesses[-50:]
+            rec["accesses"] = accesses[-300:]
             self._save_shares(shares)
 
     def bump_share_download(self, token, ip="", ua=""):
@@ -1403,10 +1440,24 @@ class Cloud:
                              "kind": item.get("kind") or "",
                              "ip": self.mask_ip(item.get("ip")),
                              "ua": str(item.get("ua") or "")[:60]})
+        daily = []
+        now = time.time()
+        for i in range(13, -1, -1):
+            day = time.strftime("%Y-%m-%d", time.localtime(now - i * 86400))
+            daily.append({"date": day, "views": 0, "downloads": 0})
+        byday = {item["date"]: item for item in daily}
+        for raw in (share.get("accesses") or []):
+            day = time.strftime("%Y-%m-%d", time.localtime(raw.get("at") or 0))
+            if day in byday:
+                if raw.get("kind") == "download":
+                    byday[day]["downloads"] += 1
+                else:
+                    byday[day]["views"] += 1
         return {"views": int(share.get("views") or 0),
                 "downloads": int(share.get("downloads") or 0),
                 "last_access": share.get("last_access") or 0,
-                "accesses": accesses}
+                "accesses": accesses,
+                "daily": daily}
 
     def zip_dir(self, rel):
         abs_p, rel_norm = self.safe(rel)
@@ -2352,6 +2403,17 @@ class Handler(BaseHTTPRequestHandler):
                 data = self.read_json()
                 set_autostart(self.server, bool(data.get("enabled")))
                 return self.ok(autostart=system_status(self.server)["autostart"])
+            if path == "/api/system/name":
+                self.require_admin()
+                data = self.read_json()
+                name = str(data.get("name") or "").strip()
+                if not name or len(name) > 24:
+                    raise ValueError("云盘名称要 1-24 个字")
+                settings = load_settings()
+                settings["name"] = name
+                save_settings(settings)
+                self.cloud.name = name
+                return self.ok(name=name)
             if path == "/api/tunnel":
                 self.require_admin()
                 data = self.read_json()
@@ -2430,6 +2492,13 @@ class Handler(BaseHTTPRequestHandler):
                 if action == "delete":
                     auth.delete_user(str(data.get("name") or ""))
                     return self.ok()
+                if action == "update":
+                    readonly = data.get("readonly")
+                    final = auth.update_user(str(data.get("name") or ""),
+                                             str(data.get("new_name") or "") or None,
+                                             str(data.get("password") or "") or None,
+                                             None if readonly is None else bool(readonly))
+                    return self.ok(name=final)
                 raise ValueError("action 不合法")
             if path == "/api/photo":
                 self.require_admin()
@@ -2604,7 +2673,8 @@ def main():
     auth = AuthManager(settings)
     if args.password:
         auth.set_password(args.password)
-    cloud = Cloud(args.root, name=args.name, auth=auth)
+    saved_name = str(settings.get("name") or "").strip()
+    cloud = Cloud(args.root, name=(saved_name or args.name), auth=auth)
     try:
         httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     except OSError as e:

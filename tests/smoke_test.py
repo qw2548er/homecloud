@@ -50,6 +50,10 @@ def main():
     else:
         raise SystemExit("FAIL: 服务没起来 " + BASE)
     check("ping", p.get("ok") is True)
+    jreq("/api/system/name", {"name": "冒烟云盘"})
+    check("rename cloud", jreq("/api/ping").get("name") == "冒烟云盘")
+    jreq("/api/system/name", {"name": "我的云盘"})
+    check("rename cloud back", jreq("/api/ping").get("name") == "我的云盘")
 
     root = jreq("/api/list?path=")
     check("list root", root.get("ok") is True and isinstance(root.get("entries"), list))
@@ -176,17 +180,34 @@ def main():
         method="POST", headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(bob_login, timeout=10) as r:
         bob_cookie = (r.headers.get("Set-Cookie") or "").split("hc_auth=")[1].split(";")[0]
+    jreq("/api/users", {"action": "update", "name": "bob", "new_name": "bob2",
+                        "password": "bob5678", "readonly": True}, headers=admin_headers)
+    names = [x["name"] for x in jreq("/api/users", headers=admin_headers)["users"]]
+    check("user update", "bob2" in names and "bob" not in names)
+    bob_login = urllib.request.Request(
+        BASE + "/api/login", data=json.dumps({"username": "bob2", "password": "bob5678"}).encode(),
+        method="POST", headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(bob_login, timeout=10) as r:
+        bob_cookie = (r.headers.get("Set-Cookie") or "").split("hc_auth=")[1].split(";")[0]
     bob_headers = {"Cookie": "hc_auth=" + bob_cookie}
     check("user login", req("/api/list?path=", headers=bob_headers)[0] == 200)
+    try:
+        req("/api/upload?path=", b"x",
+            headers={"Cookie": "hc_auth=" + bob_cookie,
+                     "X-File-Name": urllib.parse.quote("ro.txt")})
+        check("readonly blocked", False)
+    except urllib.error.HTTPError as e:
+        check("readonly blocked", e.code == 403)
     try:
         req("/api/system", headers=bob_headers)
         check("user forbidden system", False)
     except urllib.error.HTTPError as e:
         check("user forbidden system", e.code == 403)
-    jreq("/api/users", {"action": "delete", "name": "bob"}, headers=admin_headers)
+    jreq("/api/users", {"action": "delete", "name": "bob2"}, headers=admin_headers)
     jreq("/api/delete", {"paths": ["bobdir"]}, headers=admin_headers)
     jreq("/api/trash/empty", {}, headers=admin_headers)
-    check("user delete", all(x["name"] != "bob" for x in jreq("/api/users", headers=admin_headers)["users"]))
+    check("user delete", all(x["name"] not in ("bob", "bob2")
+                             for x in jreq("/api/users", headers=admin_headers)["users"]))
     jreq("/api/auth/password", {"action": "remove"},
          headers={"Cookie": "hc_auth=" + admin_cookie, "Content-Type": "application/json"})
 
@@ -203,6 +224,7 @@ def main():
         if result:
             break
     check("photo run", "不存在" in result or "失败" in result)
+    check("photo history", len(jreq("/api/photo")["photo"].get("history") or []) >= 1)
     jreq("/api/photo", {"action": "disable"})
     check("photo disable", jreq("/api/photo")["photo"]["enabled"] is False)
 
@@ -253,6 +275,7 @@ def main():
     stats = jreq("/api/share/stats?token=" + share_token).get("stats", {})
     check("share stats views", int(stats.get("views") or 0) >= 1)
     check("share stats downloads", int(stats.get("downloads") or 0) >= 1)
+    check("share stats daily", len(stats.get("daily") or []) == 14)
     jreq("/api/share/delete", {"token": share_token})
     jreq("/api/delete", {"paths": ["pwshare.txt"]})
     jreq("/api/trash/empty", {})
