@@ -51,10 +51,12 @@ elsewhere. Add a password with `python3 server.py --password secret`.
 - Collections for images / videos / documents, global search, copy download link
 - **Share links**: create a no-login download page for any file or folder,
   with 1 day / 7 days / 30 days / permanent expiry, revokable at any time
-- **System settings page**: service overview, access addresses, auto-start, public tunnel
+- **System settings page**: service overview, access addresses, auto-start, public tunnel, password, WebDAV
 - **Auto start**: login-shell hook + watchdog daemon that restarts the server if it dies
 - **Public tunnel**: free Cloudflare Quick Tunnel — no account, no public IP, get an https URL
-- Optional access password; responsive on mobile browsers
+- **Access password**: set / change / remove it from System settings; used by the web UI and WebDAV
+- **WebDAV**: `/webdav` endpoint, mount the drive in macOS Finder / Windows / Android file managers
+- Responsive on mobile browsers
 
 ## Run with Docker / NAS
 

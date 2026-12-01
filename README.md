@@ -60,10 +60,12 @@ docker compose up -d --build
 - 图片、视频、音频、文本在线预览
 - 图片 / 视频 / 文档分类，全盘搜索，一键复制下载链接
 - **分享链接**：任意文件 / 文件夹一键生成免登录下载页，支持 1 天 / 7 天 / 30 天 / 永久有效期，侧栏「我的分享」里随时取消
-- **系统设置页**：服务概览、访问地址、开机自启、内网穿透，开关都在页面里
+- **系统设置页**：服务概览、访问地址、开机自启、内网穿透、访问密码、WebDAV，开关都在页面里
 - **开机自启**：登录 shell 钩子 + 守护进程，服务挂了 10 秒内自动拉起
 - **内网穿透**：Cloudflare 免费快速隧道，不用账号 / 公网 IP 就给一个 https 公网地址
-- 可选访问密码；手机浏览器同样适配
+- **访问密码**：在「系统设置」里一键设置 / 修改 / 关闭，浏览器和 WebDAV 共用
+- **WebDAV**：`/webdav` 入口，可以把云盘映射成网络驱动器（macOS / Windows / 安卓文件管理器）
+- 手机浏览器同样适配
 
 ## 注意
 
@@ -103,6 +105,29 @@ python3 tools/backup_photos.py --src /sdcard/DCIM/Camera --dest /sdcard/我的�
 - 不想用随时在页面里关闭
 
 已经装过 cloudflared 的话，可以用 `HC_CLOUDFLARED_BIN=/path/to/cloudflared` 指定，省得再下载。
+
+## WebDAV（映射网络驱动器）
+
+云盘自带 WebDAV 入口，地址是 `http://<手机局域网IP>:8899/webdav`（在「系统设置」页里有显示和复制按钮）。
+账号密码就是「系统设置」里的访问密码；没设密码时不需要认证（建议设置一个）。
+
+- **macOS Finder**：`⌘K` 连接服务器，输入 WebDAV 地址，用户名随便填，密码填访问密码。
+- **Windows 资源管理器**：
+
+  ```bat
+  net use Z: http://192.0.2.10:8899/webdav /user:any 你的密码
+  ```
+
+  Windows 默认不允许在 HTTP 上用 Basic 认证，需要先放宽（管理员权限）：
+
+  ```bat
+  reg add HKLM\SYSTEM\CurrentControlSet\Services\WebClient\Parameters /v BasicAuthLevel /t REG_DWORD /d 2
+  net stop webclient & net start webclient
+  ```
+
+- **安卓**：任意支持 WebDAV 的文件管理器（如 Solid Explorer）里添加 WebDAV 存储，填地址和密码。
+
+配合「内网穿透」也能从外网用 WebDAV，不过公网地址重启会变，建议先开访问密码。
 
 ## 启动参数
 

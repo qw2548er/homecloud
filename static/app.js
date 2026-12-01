@@ -385,6 +385,19 @@ function renderSystemCards() {
   const p = $('sysPage');
   const auto = sys.autostart || {};
   const tun = sys.tunnel || {};
+  const authInfo = sys.auth || {};
+  const lan = (sys.addresses || []).find((a) => a.kind === 'lan');
+  let davShown, davReal;
+  if (lan) {
+    davShown = 'http://' + lan.ip_display + ':' + sys.port + '/webdav';
+    davReal = 'http://' + lan.ip + ':' + sys.port + '/webdav';
+  } else if (location.hostname === '127.0.0.1' || location.hostname === 'localhost') {
+    davShown = 'http://127.0.0.1:' + sys.port + '/webdav';
+    davReal = davShown;
+  } else {
+    davShown = 'http://' + location.hostname + ':' + sys.port + '/webdav';
+    davReal = davShown;
+  }
   const tunRunning = tun.state === 'running';
   const tunErr = tun.state === 'error';
   const addrRows = (sys.addresses || []).map((a) => {
@@ -439,6 +452,21 @@ function renderSystemCards() {
       (tunRunning ? 'ok' : (tunErr ? 'err' : 'off')) + '">' +
       (tunRunning ? '已连接' : (tun.state === 'starting' ? '启动中…' : (tunErr ? '出错' : '未开启'))) +
       '</span></div>' + tunnelHtml + '</section>' +
+    '<section class="sys-card"><div class="sys-card-head">访问密码<span class="pill ' +
+      (authInfo.enabled ? 'ok' : 'off') + '">' + (authInfo.enabled ? '已开启' : '未开启') + '</span></div>' +
+      '<div class="sys-kv"><span>登录保护</span><b>' +
+      (authInfo.enabled ? '浏览器 / WebDAV 都需要密码' : '当前免密访问') + '</b></div>' +
+      '<p class="sys-note">公网穿透时建议开启。开启后打开云盘、WebDAV 都要先输入密码；修改或关闭也在这里操作。</p>' +
+      '<div class="sys-actions"><button class="btn ' + (authInfo.enabled ? '' : 'primary') + '" id="btnSetPwd">' +
+      (authInfo.enabled ? '修改密码' : '设置访问密码') + '</button>' +
+      (authInfo.enabled ? '<button class="btn" id="btnRemovePwd">关闭密码</button>' : '') +
+      '</div></section>' +
+    '<section class="sys-card"><div class="sys-card-head">WebDAV<span class="pill off">网络驱动器</span></div>' +
+      '<div class="sys-kv"><span>地址</span><code>' + escapeHtml(davShown) + '</code></div>' +
+      '<p class="sys-note">电脑 / 手机文件管理器可以把这地址加为 WebDAV 网络驱动器，像本地文件夹一样读写云盘。' +
+      'Windows 映射前需要允许 HTTP 基本认证（见 README 说明），macOS / 安卓文件管理器直接加即可。</p>' +
+      '<div class="sys-actions"><button class="btn" data-copy="' + escapeHtml(davReal) + '">复制 WebDAV 地址</button></div>' +
+      '</section>' +
     '</div>';
 
   p.querySelectorAll('[data-copy]').forEach((btn) => {
@@ -485,6 +513,58 @@ function renderSystemCards() {
       toast('已关闭内网穿透', 'ok');
     } catch (e) { toast(e.message, 'err'); }
   };
+  const setPwdBtn = $('btnSetPwd');
+  if (setPwdBtn) setPwdBtn.onclick = () => actionSetPassword(!!authInfo.enabled);
+  const rmPwdBtn = $('btnRemovePwd');
+  if (rmPwdBtn) rmPwdBtn.onclick = actionRemovePassword;
+}
+
+function actionSetPassword(hasPassword) {
+  const d = $('dialog');
+  d.innerHTML =
+    '<h3>' + (hasPassword ? '修改访问密码' : '设置访问密码') + '</h3>' +
+    '<p>至少 4 位。设置后打开云盘和 WebDAV 都要输入密码，公网访问时强烈建议开启。</p>' +
+    '<input type="password" id="pwd1" placeholder="新密码">' +
+    '<input type="password" id="pwd2" placeholder="再输一次" style="margin-top:10px">' +
+    '<div class="dialog-actions"><button class="btn" id="dlgCancel">取消</button>' +
+    '<button class="btn primary" id="dlgOk">保存</button></div>';
+  $('overlay').hidden = false;
+  setTimeout(() => { try { $('pwd1').focus(); } catch (e) {} }, 30);
+  $('dlgCancel').onclick = closeDialog;
+  $('dlgOk').onclick = async () => {
+    const p1 = ($('pwd1').value || '');
+    const p2 = ($('pwd2').value || '');
+    if (p1.length < 4) return toast('密码至少 4 位', 'err');
+    if (p1 !== p2) return toast('两次输入的密码不一致', 'err');
+    try {
+      await api(API + '/auth/password', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'set', password: p1 }),
+      });
+      closeDialog();
+      toast('访问密码已设置', 'ok');
+      await refreshSystem();
+      renderSystemCards();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+}
+
+async function actionRemovePassword() {
+  const ok = await dialogConfirm({
+    title: '关闭访问密码？',
+    message: '关闭后，局域网内任何人打开地址都能直接访问云盘。',
+    okText: '关闭密码', danger: true,
+  });
+  if (!ok) return;
+  try {
+    await api(API + '/auth/password', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'remove' }),
+    });
+    toast('已关闭访问密码', 'ok');
+    await refreshSystem();
+    renderSystemCards();
+  } catch (e) { toast(e.message, 'err'); }
 }
 
 function renderStorage() {

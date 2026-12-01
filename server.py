@@ -14,13 +14,16 @@
 """
 
 import argparse
+import base64
 import hashlib
+import hmac
 import html
 import json
 import mimetypes
 import os
 import platform
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -40,7 +43,7 @@ STATIC_DIR = os.path.join(APP_DIR, "static")
 TRASH = ".trash"
 SHARES_FILE = ".shares.json"
 CHUNK = 1 << 20
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -387,7 +390,7 @@ class TunnelManager:
             if (not os.path.exists(bin_path)) or os.path.getsize(bin_path) < 8 * 1024 * 1024:
                 self._download()
             self.stage = "建立隧道连接"
-            cmd = [self.bin_path(), "tunnel", "--no-autoupdate",
+            cmd = [self.bin_path(), "tunnel", "--no-autoupdate", "--protocol", "http2",
                    "--url", "http://127.0.0.1:%d" % self.port]
             self.proc = subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -462,6 +465,7 @@ def system_status(httpd):
             "platform": platform.system(),
         },
         "tunnel": httpd.tunnel.status(),
+        "auth": {"enabled": bool(httpd.cloud.auth and httpd.cloud.auth.enabled())},
         "settings_dir": SETTINGS_DIR,
     }
 
@@ -478,6 +482,75 @@ def set_autostart(httpd, enabled):
         stop_daemon()
     return hook_installed()
 
+
+class AuthManager:
+    """访问密码：PBKDF2 存哈希，登录会话持久化在 settings.json。"""
+
+    def __init__(self, settings):
+        self.settings = settings
+        auth = settings.setdefault("auth", {})
+        if not isinstance(auth, dict):
+            auth = {}
+            settings["auth"] = auth
+        self.sessions = set(auth.get("sessions") or [])
+        self._lock = threading.Lock()
+
+    def _save(self):
+        auth = self.settings.setdefault("auth", {})
+        auth["sessions"] = sorted(self.sessions)[:40]
+        save_settings(self.settings)
+
+    def enabled(self):
+        return bool(self.settings.get("auth", {}).get("hash"))
+
+    def set_password(self, password):
+        auth = self.settings.setdefault("auth", {})
+        if password:
+            salt = secrets.token_hex(16)
+            auth["salt"] = salt
+            auth["hash"] = _hash_password(password, salt)
+        else:
+            auth.pop("hash", None)
+            auth.pop("salt", None)
+        with self._lock:
+            self.sessions.clear()
+        self._save()
+
+    def verify(self, password):
+        auth = self.settings.get("auth", {})
+        if not auth.get("hash"):
+            return True
+        try:
+            return hmac.compare_digest(_hash_password(password or "", auth.get("salt") or ""),
+                                       auth["hash"])
+        except Exception:
+            return False
+
+    def issue_session(self):
+        token = secrets.token_hex(24)
+        with self._lock:
+            self.sessions.add(token)
+        self._save()
+        return token
+
+    def valid(self, token):
+        if not self.enabled():
+            return True
+        with self._lock:
+            return bool(token and token in self.sessions)
+
+    def revoke(self, token):
+        with self._lock:
+            self.sessions.discard(token)
+        self._save()
+
+
+def _hash_password(password, salt_hex):
+    try:
+        salt = bytes.fromhex(salt_hex or "")
+    except ValueError:
+        salt = b""
+    return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 120000).hex()
 
 
 def now_str():
@@ -627,11 +700,10 @@ def share_error_html(msg):
 
 
 class Cloud:
-    def __init__(self, root, name="我的云盘", password=""):
+    def __init__(self, root, name="我的云盘", auth=None):
         self.root = os.path.abspath(root)
         self.name = name
-        self.password = password
-        self.token = hashlib.sha256(("homecloud|" + password).encode()).hexdigest() if password else ""
+        self.auth = auth
         self._usage_lock = threading.Lock()
         self.shares_lock = threading.Lock()
         self._usage_cache = None
@@ -1093,10 +1165,27 @@ class Handler(BaseHTTPRequestHandler):
         self.json({"ok": False, "error": str(msg)}, code)
 
     def authorized(self):
-        if not self.cloud.password:
+        auth = self.cloud.auth
+        if auth is None or not auth.enabled():
             return True
+        return auth.valid(self.session_token())
+
+    def session_token(self):
         cookie = self.headers.get("Cookie", "") or ""
-        return ("hc_auth=" + self.cloud.token) in cookie
+        m = re.search(r"(?:^|;\s*)hc_auth=([0-9a-f]{16,})", cookie)
+        return m.group(1) if m else ""
+
+    def json_cookie(self, obj, cookie):
+        data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Set-Cookie", cookie)
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def need_auth(self):
         self.fail("需要密码登录", 401)
@@ -1182,6 +1271,411 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    # ---------- WebDAV（把云盘映射成网络驱动器） ----------
+    def _is_webdav(self):
+        p = urllib.parse.urlparse(self.path).path
+        return p == "/webdav" or p.startswith("/webdav/")
+
+    def do_HEAD(self):
+        if self._is_webdav():
+            return self.handle_webdav()
+        return self.fail("接口不存在", 404)
+
+    def do_OPTIONS(self):
+        if self._is_webdav():
+            return self.handle_webdav()
+        self.send_response(200)
+        self.send_header("Allow", "GET, HEAD, POST, OPTIONS")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_PROPFIND(self):
+        return self.handle_webdav() if self._is_webdav() else self.fail("接口不存在", 404)
+
+    def do_PROPPATCH(self):
+        return self.handle_webdav() if self._is_webdav() else self.fail("接口不存在", 404)
+
+    def do_PUT(self):
+        return self.handle_webdav() if self._is_webdav() else self.fail("接口不存在", 404)
+
+    def do_DELETE(self):
+        return self.handle_webdav() if self._is_webdav() else self.fail("接口不存在", 404)
+
+    def do_MKCOL(self):
+        return self.handle_webdav() if self._is_webdav() else self.fail("接口不存在", 404)
+
+    def do_MOVE(self):
+        return self.handle_webdav() if self._is_webdav() else self.fail("接口不存在", 404)
+
+    def do_COPY(self):
+        return self.handle_webdav() if self._is_webdav() else self.fail("接口不存在", 404)
+
+    def do_LOCK(self):
+        return self.handle_webdav() if self._is_webdav() else self.fail("接口不存在", 404)
+
+    def do_UNLOCK(self):
+        return self.handle_webdav() if self._is_webdav() else self.fail("接口不存在", 404)
+
+    def webdav_base(self):
+        parsed = urllib.parse.urlparse(self.path)
+        raw = urllib.parse.unquote(parsed.path or "")
+        if raw == "/webdav":
+            return ""
+        if raw.startswith("/webdav/"):
+            return raw[len("/webdav/"):].rstrip("/")
+        raise ValueError("bad webdav path")
+
+    def webdav_auth_ok(self):
+        auth = self.cloud.auth
+        if auth is None or not auth.enabled():
+            return True
+        header = self.headers.get("Authorization", "") or ""
+        if header.startswith("Basic "):
+            try:
+                raw = base64.b64decode(header[6:].strip()).decode("utf-8", "ignore")
+                _user, _sep, pwd = raw.partition(":")
+                return auth.verify(pwd)
+            except Exception:
+                return False
+        return False
+
+    def webdav_reply(self, code, body=b"", ctype="text/plain; charset=utf-8", headers=None):
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("DAV", "1, 2")
+        self.send_header("Server", "HomeCloud/" + VERSION)
+        self.send_header("MS-Author-Via", "DAV")
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if body and self.command != "HEAD":
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    def webdav_401(self):
+        self.webdav_reply(401, "Unauthorized", headers={
+            "WWW-Authenticate": 'Basic realm="HomeCloud", charset="UTF-8"'})
+
+    def dav_time(self, ts):
+        return time.strftime("%a, %d %b %Y %H:%M:%S GMT", time.gmtime(ts))
+
+    def dav_href(self, abs_path):
+        rel = os.path.relpath(abs_path, self.cloud.root)
+        if rel == ".":
+            return "/webdav/"
+        parts = rel.split(os.sep)
+        return "/webdav/" + "/".join(urllib.parse.quote(p) for p in parts)
+
+    def dav_response_xml(self, abs_path):
+        try:
+            st = os.stat(abs_path)
+        except OSError:
+            return ""
+        is_dir = os.path.isdir(abs_path)
+        href = self.dav_href(abs_path)
+        if is_dir and not href.endswith("/"):
+            href += "/"
+        name = os.path.basename(abs_path) or "/"
+        props = ["<D:displayname>%s</D:displayname>" % html.escape(name),
+                 "<D:getlastmodified>%s</D:getlastmodified>" % self.dav_time(st.st_mtime),
+                 "<D:creationdate>%s</D:creationdate>"
+                 % time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(st.st_ctime)),
+                 '<D:getetag>"%x-%x"</D:getetag>' % (int(st.st_mtime), st.st_size)]
+        if is_dir:
+            props.append("<D:resourcetype><D:collection/></D:resourcetype>")
+            props.append("<D:getcontentlength>0</D:getcontentlength>")
+        else:
+            props.append("<D:resourcetype/>")
+            props.append("<D:getcontentlength>%d</D:getcontentlength>" % st.st_size)
+            ctype = mimetypes.guess_type(abs_path)[0] or "application/octet-stream"
+            props.append("<D:getcontenttype>%s</D:getcontenttype>" % html.escape(ctype))
+        return ("<D:response><D:href>%s</D:href><D:propstat><D:prop>%s</D:prop>"
+                "<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+                % (html.escape(href), "".join(props)))
+
+    def dav_collect(self, abs_path, depth):
+        out = [abs_path]
+        if depth == "0" or not os.path.isdir(abs_path):
+            return out
+        if depth == "infinity":
+            for root, dirs, files in os.walk(abs_path):
+                dirs[:] = [d for d in dirs if d != TRASH]
+                for d in dirs:
+                    out.append(os.path.join(root, d))
+                for f in sorted(files):
+                    if f in (SHARES_FILE,) or f.startswith(".hcpart-"):
+                        continue
+                    out.append(os.path.join(root, f))
+                if len(out) > 3000:
+                    break
+        else:
+            try:
+                names = sorted(os.listdir(abs_path))
+            except OSError:
+                names = []
+            for name in names:
+                if name in (TRASH, SHARES_FILE) or name.startswith(".hcpart-"):
+                    continue
+                out.append(os.path.join(abs_path, name))
+        return out
+
+    def dav_options(self):
+        self.webdav_reply(200, b"", headers={
+            "Allow": "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, MKCOL, MOVE, COPY, LOCK, UNLOCK"})
+
+    def dav_propfind(self):
+        depth = (self.headers.get("Depth") or "1").strip().lower()
+        try:
+            abs_path, _rel = self.cloud.safe(self.webdav_base())
+        except ValueError:
+            return self.webdav_reply(400)
+        if not os.path.exists(abs_path):
+            return self.webdav_reply(404)
+        responses = "".join(self.dav_response_xml(p) for p in self.dav_collect(abs_path, depth))
+        body = ('<?xml version="1.0" encoding="utf-8"?>'
+                '<D:multistatus xmlns:D="DAV:">%s</D:multistatus>' % responses)
+        self.webdav_reply(207, body, "application/xml; charset=utf-8")
+
+    def dav_proppatch(self):
+        try:
+            href = html.escape(self.dav_href(self.cloud.safe(self.webdav_base())[0]))
+        except Exception:
+            href = "/webdav/"
+        body = ('<?xml version="1.0" encoding="utf-8"?>'
+                '<D:multistatus xmlns:D="DAV:"><D:response><D:href>%s</D:href>'
+                '<D:propstat><D:prop/><D:status>HTTP/1.1 200 OK</D:status></D:propstat>'
+                '</D:response></D:multistatus>' % href)
+        self.webdav_reply(207, body, "application/xml; charset=utf-8")
+
+    def dav_get(self):
+        try:
+            abs_path, _rel = self.cloud.safe(self.webdav_base())
+        except ValueError:
+            return self.webdav_reply(400)
+        if not os.path.exists(abs_path):
+            return self.webdav_reply(404)
+        if os.path.isdir(abs_path):
+            return self.webdav_reply(405)
+        try:
+            st = os.stat(abs_path)
+        except OSError:
+            return self.webdav_reply(404)
+        ctype = mimetypes.guess_type(abs_path)[0] or "application/octet-stream"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(st.st_size))
+        self.send_header("Last-Modified", self.dav_time(st.st_mtime))
+        self.send_header("ETag", '"%x-%x"' % (int(st.st_mtime), st.st_size))
+        self.send_header("DAV", "1, 2")
+        self.end_headers()
+        if self.command == "HEAD":
+            return
+        try:
+            with open(abs_path, "rb") as f:
+                while True:
+                    chunk = f.read(CHUNK)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def dav_put(self):
+        try:
+            rel = self.webdav_base()
+            if not rel:
+                return self.webdav_reply(405)
+            abs_target, _ = self.cloud.safe(rel)
+            parent_rel = rel.rsplit("/", 1)[0] if "/" in rel else ""
+            abs_parent, _ = self.cloud.safe(parent_rel)
+        except ValueError:
+            return self.webdav_reply(400)
+        if os.path.isdir(abs_target):
+            return self.webdav_reply(405)
+        if not os.path.isdir(abs_parent):
+            return self.webdav_reply(409)
+        existed = os.path.exists(abs_target)
+        tmp = os.path.join(abs_parent, ".hcpart-dav-" + uuid.uuid4().hex)
+        try:
+            length = self.headers.get("Content-Length")
+            try:
+                total = int(length) if length is not None else -1
+            except ValueError:
+                total = -1
+            with open(tmp, "wb") as f:
+                if total >= 0:
+                    remaining = total
+                    while remaining > 0:
+                        chunk = self.rfile.read(min(CHUNK, remaining))
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        remaining -= len(chunk)
+                else:
+                    while True:
+                        line = self.rfile.readline(65536).strip()
+                        if not line:
+                            break
+                        try:
+                            size = int(line.split(b";")[0], 16)
+                        except ValueError:
+                            break
+                        if size == 0:
+                            self.rfile.readline()
+                            break
+                        remaining = size
+                        while remaining > 0:
+                            chunk = self.rfile.read(min(CHUNK, remaining))
+                            if not chunk:
+                                break
+                            f.write(chunk)
+                            remaining -= len(chunk)
+                        self.rfile.readline()
+            os.replace(tmp, abs_target)
+        except Exception:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            return self.webdav_reply(500)
+        self.cloud._usage_cache = None
+        return self.webdav_reply(204 if existed else 201)
+
+    def dav_mkcol(self):
+        try:
+            rel = self.webdav_base()
+            if not rel:
+                return self.webdav_reply(405)
+            abs_path, _ = self.cloud.safe(rel)
+        except ValueError:
+            return self.webdav_reply(400)
+        if os.path.exists(abs_path):
+            return self.webdav_reply(405)
+        if not os.path.isdir(os.path.dirname(abs_path)):
+            return self.webdav_reply(409)
+        try:
+            os.makedirs(abs_path)
+        except OSError:
+            return self.webdav_reply(500)
+        self.cloud._usage_cache = None
+        return self.webdav_reply(201)
+
+    def dav_delete(self):
+        try:
+            rel = self.webdav_base()
+            if not rel:
+                return self.webdav_reply(403)
+            abs_path, _ = self.cloud.safe(rel)
+        except ValueError:
+            return self.webdav_reply(400)
+        if not os.path.exists(abs_path):
+            return self.webdav_reply(404)
+        try:
+            if os.path.isdir(abs_path):
+                shutil.rmtree(abs_path)
+            else:
+                os.remove(abs_path)
+        except OSError:
+            return self.webdav_reply(500)
+        self.cloud._usage_cache = None
+        return self.webdav_reply(204)
+
+    def dav_move(self, copy=False):
+        try:
+            src_rel = self.webdav_base()
+            if not src_rel:
+                return self.webdav_reply(403)
+            src, _ = self.cloud.safe(src_rel)
+            dest_header = self.headers.get("Destination", "") or ""
+            dpath = urllib.parse.unquote(urllib.parse.urlparse(dest_header).path or "")
+            if dpath == "/webdav" or dpath == "/webdav/":
+                return self.webdav_reply(403)
+            if not dpath.startswith("/webdav/"):
+                return self.webdav_reply(502)
+            dst, _ = self.cloud.safe(dpath[len("/webdav/"):])
+        except ValueError:
+            return self.webdav_reply(400)
+        if not os.path.exists(src):
+            return self.webdav_reply(404)
+        existed = os.path.exists(dst)
+        if existed:
+            if (self.headers.get("Overwrite") or "T").upper() == "F":
+                return self.webdav_reply(412)
+            try:
+                if os.path.isdir(dst):
+                    shutil.rmtree(dst)
+                else:
+                    os.remove(dst)
+            except OSError:
+                return self.webdav_reply(500)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        try:
+            if copy:
+                if os.path.isdir(src):
+                    shutil.copytree(src, dst)
+                else:
+                    shutil.copy2(src, dst)
+            else:
+                shutil.move(src, dst)
+        except OSError:
+            return self.webdav_reply(500)
+        self.cloud._usage_cache = None
+        return self.webdav_reply(204 if existed else 201)
+
+    def dav_lock(self):
+        token = "opaquelocktoken:" + uuid.uuid4().hex
+        body = ('<?xml version="1.0" encoding="utf-8"?>'
+                '<D:prop xmlns:D="DAV:"><D:lockdiscovery><D:activelock>'
+                '<D:locktype><D:write/></D:locktype>'
+                '<D:lockscope><D:exclusive/></D:lockscope>'
+                '<D:depth>infinity</D:depth><D:timeout>Second-600</D:timeout>'
+                '<D:locktoken><D:href>%s</D:href></D:locktoken>'
+                '</D:activelock></D:lockdiscovery></D:prop>' % token)
+        self.webdav_reply(200, body, "application/xml; charset=utf-8",
+                          headers={"Lock-Token": "<%s>" % token})
+
+    def dav_unlock(self):
+        self.webdav_reply(204)
+
+    def handle_webdav(self):
+        if not self.webdav_auth_ok():
+            return self.webdav_401()
+        try:
+            cmd = self.command
+            if cmd == "OPTIONS":
+                return self.dav_options()
+            if cmd in ("GET", "HEAD"):
+                return self.dav_get()
+            if cmd == "PUT":
+                return self.dav_put()
+            if cmd == "DELETE":
+                return self.dav_delete()
+            if cmd == "MKCOL":
+                return self.dav_mkcol()
+            if cmd == "PROPFIND":
+                return self.dav_propfind()
+            if cmd == "PROPPATCH":
+                return self.dav_proppatch()
+            if cmd == "MOVE":
+                return self.dav_move(copy=False)
+            if cmd == "COPY":
+                return self.dav_move(copy=True)
+            if cmd == "LOCK":
+                return self.dav_lock()
+            if cmd == "UNLOCK":
+                return self.dav_unlock()
+            return self.webdav_reply(405)
+        except ValueError:
+            return self.webdav_reply(400)
+        except Exception as e:
+            sys.stderr.write("[%s] webdav %s 出错: %r\n" % (now_str(), self.command, e))
+            return self.webdav_reply(500)
+
     # ---------- routes ----------
     def do_GET(self):
         try:
@@ -1205,10 +1699,14 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith("/s/"):
                 return self.handle_share(path, q)
 
+            # WebDAV：独立的 Basic 鉴权
+            if self._is_webdav():
+                return self.handle_webdav()
+
             # 登录状态先于鉴权判断，未登录时前端靠它显示登录框
             if path == "/api/ping":
                 return self.json({"ok": True, "name": self.cloud.name, "version": VERSION,
-                                  "auth_required": bool(self.cloud.password)})
+                                  "auth_required": bool(self.cloud.auth and self.cloud.auth.enabled())})
 
             if not self.authorized():
                 return self.need_auth()
@@ -1356,29 +1854,40 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/login":
                 data = self.read_json()
                 pwd = str(data.get("password") or "")
-                if not self.cloud.password:
+                auth = self.cloud.auth
+                if auth is None or not auth.enabled():
                     return self.ok(no_password=True)
-                if hashlib.sha256(("homecloud|" + pwd).encode()).hexdigest() == self.cloud.token:
-                    self.send_response(200)
-                    body = json.dumps({"ok": True}).encode()
-                    self.send_header("Content-Type", "application/json; charset=utf-8")
-                    self.send_header("Content-Length", str(len(body)))
-                    self.send_header("Set-Cookie",
-                                     "hc_auth=%s; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax"
-                                     % self.cloud.token)
-                    self.end_headers()
-                    self.wfile.write(body)
-                    return
+                if auth.verify(pwd):
+                    token = auth.issue_session()
+                    return self.json_cookie(
+                        {"ok": True},
+                        "hc_auth=%s; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax" % token)
                 return self.fail("密码不对", 403)
             if path == "/api/logout":
-                self.send_response(200)
-                body = json.dumps({"ok": True}).encode()
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Set-Cookie", "hc_auth=; Path=/; Max-Age=0")
-                self.end_headers()
-                self.wfile.write(body)
-                return
+                token = self.session_token()
+                if token and self.cloud.auth:
+                    self.cloud.auth.revoke(token)
+                return self.json_cookie({"ok": True}, "hc_auth=; Path=/; Max-Age=0")
+            if path == "/api/auth/password":
+                data = self.read_json()
+                action = str(data.get("action") or "set")
+                auth = self.cloud.auth
+                if auth is None:
+                    raise ValueError("鉴权模块不可用")
+                if action == "remove":
+                    auth.set_password("")
+                    return self.json_cookie({"ok": True, "auth": {"enabled": False}},
+                                            "hc_auth=; Path=/; Max-Age=0")
+                if action != "set":
+                    raise ValueError("action 不合法")
+                pwd = str(data.get("password") or "")
+                if len(pwd) < 4:
+                    raise ValueError("密码至少 4 位")
+                auth.set_password(pwd)
+                token = auth.issue_session()
+                return self.json_cookie(
+                    {"ok": True, "auth": {"enabled": True}},
+                    "hc_auth=%s; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax" % token)
 
             if not self.authorized():
                 return self.need_auth()
@@ -1578,7 +2087,11 @@ def main():
         print("缺少 static/index.html，请确认文件完整。")
         sys.exit(1)
 
-    cloud = Cloud(args.root, name=args.name, password=args.password)
+    settings = load_settings()
+    auth = AuthManager(settings)
+    if args.password:
+        auth.set_password(args.password)
+    cloud = Cloud(args.root, name=args.name, auth=auth)
     try:
         httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     except OSError as e:
@@ -1604,8 +2117,8 @@ def main():
     print("=" * 50)
     print(" 存储目录 :", cloud.root)
     print(" 云盘名称 :", cloud.name)
-    if cloud.password:
-        print(" 访问口令 : 已开启")
+    if auth.enabled():
+        print(" 访问口令 : 已开启（可在「系统设置」里修改/关闭）")
     for ip in get_lan_ips():
         if args.show_ip:
             print(" 电脑访问 : http://%s:%d" % (ip, args.port))
@@ -1613,7 +2126,8 @@ def main():
             print(" 电脑访问 : http://%s:%d  （地址已打码，加 --show-ip 显示真实地址）"
                   % (mask_ip(ip), args.port))
     print(" 本机访问 : http://127.0.0.1:%d" % args.port)
-    print(" 系统设置 : http://127.0.0.1:%d/#/system （开机自启 / 内网穿透）" % args.port)
+    print(" 系统设置 : http://127.0.0.1:%d/#/system （开机自启 / 内网穿透 / 访问密码）" % args.port)
+    print(" WebDAV  : http://127.0.0.1:%d/webdav （电脑可映射成网络驱动器）" % args.port)
     if tunnel_on:
         print(" 内网穿透 : 已开启，公网地址见「系统设置」页面")
     print(" 按 Ctrl+C 停止。仅建议在家庭局域网内使用，不要直接暴露到公网。")

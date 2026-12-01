@@ -118,6 +118,46 @@ def main():
     auto = jreq("/api/system/autostart", {"enabled": False})["autostart"]
     check("autostart disable", auto.get("hook_installed") is False)
 
+    # WebDAV
+    st, raw = req("/webdav", method="OPTIONS")
+    check("webdav options", st == 200)
+    st, raw = req("/webdav/", method="PROPFIND", headers={"Depth": "0"})
+    check("webdav propfind root", st == 207 and b"multistatus" in raw)
+    check("webdav mkcol", req("/webdav/davtest", method="MKCOL")[0] == 201)
+    dav_body = b"dav hello"
+    st, raw = req("/webdav/davtest/a.txt", data=dav_body, method="PUT",
+                  headers={"Content-Type": "application/octet-stream"})
+    check("webdav put", st in (201, 204))
+    check("webdav get", req("/webdav/davtest/a.txt")[1] == dav_body)
+    st, raw = req("/webdav/davtest", method="PROPFIND", headers={"Depth": "1"})
+    check("webdav propfind listing", b"a.txt" in raw)
+    st, raw = req("/webdav/davtest/a.txt", method="MOVE",
+                  headers={"Destination": "/webdav/davtest/b.txt", "Overwrite": "T"})
+    check("webdav move", st in (201, 204))
+    check("webdav delete", req("/webdav/davtest", method="DELETE")[0] == 204)
+
+    # 访问密码开关
+    j = jreq("/api/auth/password", {"action": "set", "password": "test1234"})
+    check("password set", j.get("auth", {}).get("enabled") is True)
+    try:
+        req("/api/list?path=")
+        check("password required", False)
+    except urllib.error.HTTPError as e:
+        check("password required", e.code == 401)
+    login_req = urllib.request.Request(
+        BASE + "/api/login", data=json.dumps({"password": "test1234"}).encode(), method="POST",
+        headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(login_req, timeout=10) as r:
+        cookie = r.headers.get("Set-Cookie") or ""
+    token = cookie.split("hc_auth=")[1].split(";")[0] if "hc_auth=" in cookie else ""
+    check("password login", bool(token))
+    auth_headers = {"Cookie": "hc_auth=" + token}
+    st, raw = req("/api/list?path=", headers=auth_headers)
+    check("password session", st == 200)
+    j = jreq("/api/auth/password", {"action": "remove"}, headers=auth_headers)
+    check("password remove", j.get("auth", {}).get("enabled") is False)
+    check("password removed", req("/api/list?path=")[0] == 200)
+
     print("\n全部通过（%d 项）" % ok_count)
 
 
