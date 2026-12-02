@@ -6,6 +6,7 @@
 """
 import base64
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -336,6 +337,40 @@ def main():
     jreq("/api/share/delete", {"token": share_token})
     jreq("/api/delete", {"paths": ["pwshare.txt"]})
     jreq("/api/trash/empty", {})
+
+    # 安全：登录限流 / 安全日志 / https cookie（都在后台，不在页面显示）
+    jreq("/api/auth/password", {"action": "set", "password": "limit1234"})
+    sec_login = urllib.request.Request(
+        BASE + "/api/login", data=json.dumps({"username": "", "password": "limit1234"}).encode(),
+        method="POST", headers={"Content-Type": "application/json", "X-Forwarded-Proto": "https"})
+    with urllib.request.urlopen(sec_login, timeout=10) as r:
+        sec_cookie = r.headers.get("Set-Cookie") or ""
+    check("secure cookie", "Secure" in sec_cookie)
+    try:
+        req("/api/system")
+    except urllib.error.HTTPError:
+        pass
+    for _ in range(5):
+        try:
+            jreq("/api/login", {"username": "", "password": "wrong"})
+        except urllib.error.HTTPError:
+            pass
+    try:
+        jreq("/api/login", {"username": "", "password": "wrong"})
+        check("login rate limit", False)
+    except urllib.error.HTTPError as e:
+        check("login rate limit", e.code == 429)
+    token = ""
+    try:
+        conf = json.load(open(os.path.expanduser("~/.homecloud/settings.json"), encoding="utf-8"))
+        token = (conf.get("auth") or {}).get("local_token") or ""
+    except Exception:
+        pass
+    log = jreq("/api/security/log", headers={"X-HC-Local": token}).get("events", [])
+    kinds = [x.get("kind") for x in log]
+    check("security log", "login_fail" in kinds and "unauthorized" in kinds)
+    jreq("/api/auth/password", {"action": "remove"}, headers={"X-HC-Local": token})
+    check("security cleanup", req("/api/list?path=")[0] == 200)
 
     print("\n全部通过（%d 项）" % ok_count)
 

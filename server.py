@@ -44,7 +44,7 @@ STATIC_DIR = os.path.join(APP_DIR, "static")
 TRASH = ".trash"
 SHARES_FILE = ".shares.json"
 CHUNK = 1 << 20
-VERSION = "1.9.6"
+VERSION = "1.9.7"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -103,6 +103,60 @@ def save_settings(data):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
     os.replace(tmp, SETTINGS_FILE)
+
+
+SECURITY_LOG_FILE = os.path.join(SETTINGS_DIR, "security.log")
+_sec_lock = threading.Lock()
+_sec_recent = []
+_login_fail = {}
+_login_lock = threading.Lock()
+LOGIN_WINDOW = 600
+LOGIN_MAX = 5
+LOGIN_BLOCK = 60
+
+
+def security_log(kind, ip="", path="", ua="", detail=""):
+    rec = {"at": int(time.time()), "kind": str(kind)[:24], "ip": str(ip or "")[:45],
+           "path": str(path or "")[:200], "ua": str(ua or "")[:120],
+           "detail": str(detail or "")[:200]}
+    try:
+        with _sec_lock:
+            _sec_recent.append(rec)
+            if len(_sec_recent) > 300:
+                del _sec_recent[:len(_sec_recent) - 300]
+        with open(SECURITY_LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        if os.path.getsize(SECURITY_LOG_FILE) > 1024 * 1024:
+            try:
+                os.replace(SECURITY_LOG_FILE, SECURITY_LOG_FILE + ".1")
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def login_block_left(ip):
+    with _login_lock:
+        rec = _login_fail.get(ip)
+        if not rec:
+            return 0
+        return max(0, int(rec.get("until", 0) - time.time()))
+
+
+def login_record_fail(ip):
+    with _login_lock:
+        now = time.time()
+        rec = _login_fail.setdefault(ip, {"times": [], "until": 0})
+        rec["times"] = [t for t in rec["times"] if now - t < LOGIN_WINDOW]
+        rec["times"].append(now)
+        if len(rec["times"]) >= LOGIN_MAX:
+            extra = min(3, len(rec["times"]) - LOGIN_MAX)
+            rec["until"] = now + min(900, LOGIN_BLOCK * (2 ** extra))
+
+
+def login_clear(ip):
+    with _login_lock:
+        _login_fail.pop(ip, None)
 
 
 AVATAR_DIR = os.path.join(SETTINGS_DIR, "avatars")
@@ -1687,6 +1741,10 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def cookie_secure(self):
+        proto = (self.headers.get("X-Forwarded-Proto") or "").lower()
+        return "; Secure" if proto == "https" else ""
+
     def need_auth(self):
         self.fail("需要密码登录", 401)
 
@@ -2157,6 +2215,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_webdav(self):
         if not self.webdav_auth_ok():
+            security_log("webdav_auth_fail", ip=self.client_address[0],
+                         path=self.path, ua=self.headers.get("User-Agent") or "")
             return self.webdav_401()
         if self.command in ("PUT", "DELETE", "MKCOL", "MOVE", "COPY", "PROPPATCH", "LOCK", "UNLOCK"):
             auth = self.cloud.auth
@@ -2228,6 +2288,22 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/ping":
                 return self.json({"ok": True, "name": self.cloud.name, "version": VERSION,
                                   "auth_required": bool(self.cloud.auth and self.cloud.auth.enabled())})
+            if path == "/api/security/log":
+                self.require_admin()
+                try:
+                    limit = int((q.get("limit") or ["80"])[0])
+                except ValueError:
+                    limit = 80
+                limit = max(1, min(200, limit))
+                with _sec_lock:
+                    items = list(_sec_recent)[-limit:]
+                out = []
+                for it in reversed(items):
+                    out.append({"at": it.get("at"), "kind": it.get("kind"),
+                                "ip": self.cloud.mask_ip(it.get("ip")),
+                                "path": it.get("path"), "ua": it.get("ua"),
+                                "detail": it.get("detail")})
+                return self.json({"ok": True, "events": out})
             if path == "/api/appearance":
                 return self.json({"ok": True, "appearance": get_appearance()})
             if path == "/app-icon.svg":
@@ -2263,6 +2339,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
             if not self.authorized():
+                security_log("unauthorized", ip=self.client_address[0], path=path,
+                             ua=self.headers.get("User-Agent") or "")
                 return self.need_auth()
 
             if path == "/api/tasks":
@@ -2477,11 +2555,13 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             ok = False
         if not ok:
+            security_log("share_pw_fail", ip=self.client_address[0], path=self.path,
+                         ua=self.headers.get("User-Agent") or "")
             return self.fail("提取码不对", 403)
         value = hashlib.sha256(("share|" + token + "|" + share["pass_hash"]).encode()).hexdigest()
         self.json_cookie({"ok": True},
                          "%s=%s; Path=/; Max-Age=86400; HttpOnly; SameSite=Lax"
-                         % (self.share_cookie_name(share), value))
+                         % (self.share_cookie_name(share), value) + self.cookie_secure())
 
     def handle_share_download(self, share, q):
         base = self.cloud.share_abs(share)
@@ -2538,12 +2618,23 @@ class Handler(BaseHTTPRequestHandler):
                 auth = self.cloud.auth
                 if auth is None or not auth.enabled():
                     return self.ok(no_password=True)
+                ip = self.client_address[0]
+                ua = self.headers.get("User-Agent") or ""
+                left = login_block_left(ip)
+                if left > 0:
+                    security_log("login_blocked", ip=ip, path="/api/login", ua=ua,
+                                 detail="%ds left" % left)
+                    return self.fail("尝试次数太多，请 %d 秒后再试" % left, 429)
                 token = auth.login(uname, pwd)
                 if token:
+                    login_clear(ip)
+                    security_log("login_ok", ip=ip, path="/api/login", ua=ua, detail=uname)
                     account = auth.account_for(token)
                     return self.json_cookie(
                         {"ok": True, "admin": bool(auth.is_admin(account))},
-                        "hc_auth=%s; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax" % token)
+                        "hc_auth=%s; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax" % token + self.cookie_secure())
+                login_record_fail(ip)
+                security_log("login_fail", ip=ip, path="/api/login", ua=ua, detail=uname)
                 return self.fail("用户名或密码不对", 403)
             if path == "/api/logout":
                 token = self.session_token()
@@ -2570,9 +2661,11 @@ class Handler(BaseHTTPRequestHandler):
                 token = auth.issue_admin_session()
                 return self.json_cookie(
                     {"ok": True, "auth": {"enabled": True}},
-                    "hc_auth=%s; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax" % token)
+                    "hc_auth=%s; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax" % token + self.cookie_secure())
 
             if not self.authorized():
+                security_log("unauthorized", ip=self.client_address[0], path=path,
+                             ua=self.headers.get("User-Agent") or "")
                 return self.need_auth()
 
             if path == "/api/avatar":
