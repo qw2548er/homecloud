@@ -1,6 +1,6 @@
 {
   "name": "local-homecloud",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "main": "lib/index.js",
@@ -84,6 +84,18 @@
             "features",
             "chat.panel"
           ]
+        },
+        {
+          "id": "hc-security",
+          "title": {
+            "zh": "访问记录",
+            "en": "Security log"
+          },
+          "icon": "warning",
+          "placement": [
+            "features",
+            "chat.panel"
+          ]
         }
       ],
       "composer.actions": [
@@ -94,6 +106,14 @@
             "en": "Tasks"
           },
           "icon": "download"
+        },
+        {
+          "id": "hc-security-open",
+          "label": {
+            "zh": "安全",
+            "en": "Security"
+          },
+          "icon": "warning"
         }
       ]
     }

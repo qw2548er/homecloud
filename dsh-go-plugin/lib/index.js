@@ -66,6 +66,16 @@ function fmtSize(n) {
   return (v / 1024 / 1024 / 1024).toFixed(1) + ' GB'
 }
 
+function fmtTimeShort(epochSec) {
+  try {
+    const d = new Date((Number(epochSec) || 0) * 1000)
+    const pad = (n) => String(n).padStart(2, '0')
+    return pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes())
+  } catch (e) { return '' }
+}
+
+let lastSecurity = { text: '' }
+
 function stateLabel(state, zh) {
   const map = zh
     ? { waiting: '等待中', running: '进行中', done: '已完成', error: '失败', canceled: '已取消' }
@@ -145,6 +155,8 @@ export function apply(ctx) {
 
     // 「传输」胶囊：点开离线下载任务面板
     ctx.dshGo.on('hc-transfer', () => ({ open: 'panel:hc-downloads' }))
+    // 「安全」胶囊：点开访问记录面板（网页端没有这个入口）
+    ctx.dshGo.on('hc-security-open', () => ({ open: 'panel:hc-security' }))
 
     // ---------- 概览面板 ----------
     ctx.dshGo.panel('hc-panel', {
@@ -338,6 +350,86 @@ export function apply(ctx) {
         }, emit)
       },
       actions,
+    })
+
+    // ---------- 访问记录面板（只在手机上显示） ----------
+    ctx.dshGo.panel('hc-security', {
+      view: (scope, caps) => {
+        const zh = isZh(caps && caps.locale)
+        return {
+          type: 'stack',
+          title: zh ? '访问记录' : 'Security log',
+          children: [
+            {
+              type: 'keyValue',
+              items: [
+                { label: zh ? '事件总数' : 'Events', value: { $: 'data.total' } },
+                { label: zh ? '登录失败' : 'Failed logins', value: { $: 'data.fails' } },
+                { label: zh ? '未授权访问' : 'Unauthorized', value: { $: 'data.unauth' } },
+              ],
+            },
+            { type: 'list', items: { $: 'data.items' } },
+            { type: 'callout', text: { $: 'data.note' }, tone: 'info' },
+            {
+              type: 'actions',
+              items: [
+                { label: zh ? '刷新' : 'Refresh', action: 'hc-security-refresh', icon: 'refresh', style: 'primary' },
+                { label: zh ? '复制摘要' : 'Copy', action: 'hc-security-copy', icon: 'copy' },
+              ],
+            },
+          ],
+        }
+      },
+      data: (scope, emit, caps) => {
+        const zh = isZh(caps && caps.locale)
+        return poll(async () => {
+          const j = await apiGet('/api/security/log?limit=30')
+          const empty = { total: '—', fails: '—', unauth: '—', items: [],
+            note: zh ? '连不上云盘服务，或没有权限。' : 'Cannot reach the cloud service.' }
+          if (!j || j.error) return empty
+          const events = j.events || []
+          const labels = {
+            login_fail: zh ? '登录失败' : 'login fail',
+            login_blocked: zh ? '触发限流' : 'blocked',
+            unauthorized: zh ? '未授权访问' : 'unauthorized',
+            webdav_auth_fail: 'WebDAV 认证失败',
+            share_pw_fail: zh ? '提取码错误' : 'share pwd fail',
+            login_ok: zh ? '登录成功' : 'login ok',
+          }
+          let fails = 0
+          let unauth = 0
+          for (const e of events) {
+            if (e.kind === 'login_fail' || e.kind === 'login_blocked') fails += 1
+            if (e.kind === 'unauthorized' || e.kind === 'webdav_auth_fail') unauth += 1
+          }
+          const items = events.slice(0, 12).map((e) => ({
+            title: (labels[e.kind] || e.kind) + ' · ' + (e.ip || '—'),
+            subtitle: fmtTimeShort(e.at) + ' · ' + (e.path || ''),
+            tone: (e.kind === 'login_fail' || e.kind === 'login_blocked' ||
+                   e.kind === 'unauthorized' || e.kind === 'webdav_auth_fail' ||
+                   e.kind === 'share_pw_fail') ? 'warn' : undefined,
+          }))
+          lastSecurity.text = events.slice(0, 20)
+            .map((e) => `${fmtTimeShort(e.at)} ${e.kind} ${e.ip || ''} ${e.path || ''}`)
+            .join('\n')
+          return {
+            total: String(events.length),
+            fails: String(fails),
+            unauth: String(unauth),
+            items,
+            note: zh
+              ? '只在手机上显示，网页端没有入口；IP 已打码，保留最近 30 条。'
+              : 'Shown only on this phone; the web UI has no entry. IPs are masked.',
+          }
+        }, emit)
+      },
+      actions: {
+        'hc-security-refresh': () => ({ refresh: true }),
+        'hc-security-copy': () => ({
+          copy: lastSecurity.text || '暂无记录',
+          toast: '已复制访问记录',
+        }),
+      },
     })
   })
 }
