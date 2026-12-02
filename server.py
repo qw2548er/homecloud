@@ -44,7 +44,7 @@ STATIC_DIR = os.path.join(APP_DIR, "static")
 TRASH = ".trash"
 SHARES_FILE = ".shares.json"
 CHUNK = 1 << 20
-VERSION = "1.9.5"
+VERSION = "1.9.6"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -1461,6 +1461,36 @@ class Cloud:
             return None
         return r
 
+    def dir_size(self, rel):
+        abs_p, _ = self.safe(rel)
+        if not os.path.isdir(abs_p):
+            return None
+        now = time.time()
+        cache = getattr(self, "_dirsize_cache", None)
+        if cache is None:
+            cache = {}
+            self._dirsize_cache = cache
+        hit = cache.get(abs_p)
+        if hit and now - hit[1] < 60:
+            return hit[0]
+        total = 0
+        files = 0
+        for root, dirs, fs in os.walk(abs_p):
+            dirs[:] = [d for d in dirs if d != TRASH and not d.startswith(".hcpart")]
+            for fn in fs:
+                if fn.startswith(".hcpart-"):
+                    continue
+                try:
+                    total += os.path.getsize(os.path.join(root, fn))
+                    files += 1
+                except OSError:
+                    pass
+        info = {"size": total, "files": files}
+        cache[abs_p] = (info, now)
+        if len(cache) > 300:
+            self._dirsize_cache = {}
+        return info
+
     def share_abs(self, share):
         return self.safe(share.get("path") or "")[0]
 
@@ -2313,6 +2343,12 @@ class Handler(BaseHTTPRequestHandler):
                                   "usage": self.cloud.usage()})
             if path == "/api/search":
                 return self.json({"ok": True, "entries": self.cloud.search(q.get("q", [""])[0])})
+            if path == "/api/dirsize":
+                rel = (q.get("path") or [""])[0]
+                info = self.cloud.dir_size(rel)
+                if info is None:
+                    raise ValueError("文件夹不存在")
+                return self.json({"ok": True, "size": info["size"], "files": info["files"]})
             if path == "/api/usage":
                 return self.json({"ok": True, "usage": self.cloud.usage()})
             if path == "/api/trash":

@@ -26,6 +26,7 @@ const state = {
   tasksData: null,
   deferredPrompt: null,
   deleteMode: false,
+  dirSizes: {},
 };
 
 /* ---------------- 工具 ---------------- */
@@ -450,13 +451,36 @@ function renderList() {
           (state.viewMode === 'grid' ? thumbIconHtml(item) : typeIconHtml(item)) +
           '<div class="name-main"><span class="name-text">' + escapeHtml(item.name) + '</span>' + folderFirstLine(item) + '</div>' +
         '</div>' +
-        '<span class="size-cell">' + (item.is_dir ? '—' : fmtSize(item.size)) + '</span>' +
+        '<span class="size-cell"' + (item.is_dir && state.view !== 'trash' ? ' data-dir-size="' + escapeHtml(item._path) + '"' : '') + '>' +
+          (item.is_dir ? '—' : fmtSize(item.size)) + '</span>' +
         '<span class="time-cell">' + timeLabel + '</span>' +
         '<span class="ops-cell">' + actionBtn + '</span>' +
       '</div>'
     );
   }).join('');
   listEl.innerHTML = html;
+  if (state.view !== 'trash') fillDirSizes();
+}
+
+async function fillDirSizes() {
+  const els = $('fileList').querySelectorAll('[data-dir-size]');
+  for (const el of els) {
+    const path = el.getAttribute('data-dir-size');
+    const cached = state.dirSizes[path];
+    if (cached && Date.now() - cached.ts < 60000) {
+      el.textContent = fmtSize(cached.size);
+      continue;
+    }
+    el.textContent = '…';
+    try {
+      const j = await api(API + '/dirsize?path=' + encodeURIComponent(path));
+      const size = Number(j.size) || 0;
+      state.dirSizes[path] = { size, files: j.files || 0, ts: Date.now() };
+      el.textContent = fmtSize(size);
+    } catch (e) {
+      el.textContent = '—';
+    }
+  }
 }
 
 function renderShares() {

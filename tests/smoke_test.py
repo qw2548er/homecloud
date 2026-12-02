@@ -68,6 +68,8 @@ def main():
 
     st, raw = req("/download?path=" + urllib.parse.quote(name + "/hello.txt"))
     check("download", raw == payload)
+    ds = jreq("/api/dirsize?path=" + urllib.parse.quote(name))
+    check("dir size", int(ds.get("size") or 0) >= len(payload))
 
     # 批量删除（界面「全部删除」用同一接口）
     jreq("/api/mkdir", {"path": "", "name": "批量删除测试"})
