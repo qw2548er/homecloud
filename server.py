@@ -44,7 +44,7 @@ STATIC_DIR = os.path.join(APP_DIR, "static")
 TRASH = ".trash"
 SHARES_FILE = ".shares.json"
 CHUNK = 1 << 20
-VERSION = "1.9.13"
+VERSION = "1.9.15"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -108,7 +108,7 @@ def save_settings(data):
 SECURITY_LOG_FILE = os.path.join(SETTINGS_DIR, "security.log")
 _share_hits = {}
 _share_hits_lock = threading.Lock()
-SHARE_HIT_WINDOW = 15
+SHARE_HIT_WINDOW = 300
 
 
 def share_hit_recent(token, ip):
@@ -1915,7 +1915,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not os.path.exists(base):
                     return self.fail("文件已被删除", 404)
                 if os.path.isdir(base):
-                    return self.send_headers(200, "application/zip", 0)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/zip")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    return
                 st = os.stat(base)
                 ctype = (MIME_OVERRIDE.get(os.path.splitext(base)[1].lower())
                          or mimetypes.guess_type(base)[0] or "application/octet-stream")
@@ -2608,9 +2612,9 @@ class Handler(BaseHTTPRequestHandler):
         share = self.cloud.get_share(token) or share
         return self.send_share_page(share)
 
-    def send_share_error(self, msg):
+    def send_share_error(self, msg, code=200):
         data = share_error_html(msg).encode("utf-8")
-        self.send_headers(200, "text/html; charset=utf-8", len(data))
+        self.send_headers(code, "text/html; charset=utf-8", len(data))
         try:
             self.wfile.write(data)
         except (BrokenPipeError, ConnectionResetError):
@@ -2673,20 +2677,21 @@ class Handler(BaseHTTPRequestHandler):
     def handle_share_download(self, share, q):
         base = self.cloud.share_abs(share)
         if not os.path.exists(base):
-            return self.send_share_error("文件已被删除")
+            return self.send_share_error("文件已被删除", 404)
         token = share["token"]
         if (share.get("max_downloads")
                 and int(share.get("downloads", 0)) >= int(share["max_downloads"])
                 and not share_hit_recent(token, self.client_address[0])):
-            return self.send_share_error("下载次数已经用完了")
+            return self.send_share_error("下载次数已经用完了", 403)
         if q.get("zip", ["0"])[0] == "1" and share.get("is_dir"):
             got = self.cloud.zip_dir(share.get("path") or "")
             if not got:
-                return self.send_share_error("文件夹不存在")
+                return self.send_share_error("文件夹不存在", 404)
             tmp_name, zname = got
             try:
+                result = self.send_fs_file(tmp_name, download=zname)
                 self._count_share_download(share)
-                return self.send_fs_file(tmp_name, download=zname)
+                return result
             finally:
                 try:
                     os.remove(tmp_name)
@@ -2702,10 +2707,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail("路径不合法", 400)
             if not os.path.isfile(target):
                 return self.fail("文件不存在", 404)
+            result = self.send_fs_file(target, download=os.path.basename(target))
             self._count_share_download(share)
-            return self.send_fs_file(target, download=os.path.basename(target))
+            return result
+        result = self.send_fs_file(base, download=os.path.basename(base))
         self._count_share_download(share)
-        return self.send_fs_file(base, download=os.path.basename(base))
+        return result
 
     def do_POST(self):
         try:
