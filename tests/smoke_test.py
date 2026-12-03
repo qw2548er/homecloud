@@ -326,8 +326,11 @@ def main():
     check("share unlocked page", "请输入提取码" not in page)
     st, raw = req("/s/" + share_token + "/download", headers=share_headers)
     check("share download", raw == b"share password body")
-    st, raw = req("/s/" + share_token + "/download", headers=share_headers)
-    check("share download limit", "次数已经用完" in raw.decode("utf-8", "ignore"))
+    try:
+        req("/s/" + share_token + "/download", headers=share_headers)
+        check("share download limit", False)
+    except urllib.error.HTTPError as e:
+        check("share download limit", e.code == 403)
     stats = jreq("/api/share/stats?token=" + share_token).get("stats", {})
     check("share stats views", int(stats.get("views") or 0) >= 1)
     check("share stats downloads", int(stats.get("downloads") or 0) >= 1)

@@ -44,7 +44,7 @@ STATIC_DIR = os.path.join(APP_DIR, "static")
 TRASH = ".trash"
 SHARES_FILE = ".shares.json"
 CHUNK = 1 << 20
-VERSION = "1.9.15"
+VERSION = "1.9.16"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -1868,6 +1868,7 @@ class Handler(BaseHTTPRequestHandler):
                 extra["Content-Range"] = "bytes %d-%d/%d" % (start, end, size)
         length = (end - start + 1) if size else 0
         self.send_headers(code, ctype, length, extra=extra, download=download, inline=inline)
+        written = 0
         try:
             with open(abs_path, "rb") as f:
                 f.seek(start)
@@ -1877,9 +1878,11 @@ class Handler(BaseHTTPRequestHandler):
                     if not chunk:
                         break
                     self.wfile.write(chunk)
+                    written += len(chunk)
                     remaining -= len(chunk)
         except (BrokenPipeError, ConnectionResetError):
             pass
+        return written
 
     # ---------- WebDAV（把云盘映射成网络驱动器） ----------
     def _is_webdav(self):
@@ -1908,8 +1911,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not is_dl:
                     return self.send_headers(200, "text/html; charset=utf-8", 0)
                 if (share.get("max_downloads")
-                        and int(share.get("downloads", 0)) >= int(share["max_downloads"])
-                        and not share_hit_recent(token, self.client_address[0])):
+                        and int(share.get("downloads", 0)) >= int(share["max_downloads"])):
                     return self.fail("下载次数已经用完了", 403)
                 base = self.cloud.share_abs(share)
                 if not os.path.exists(base):
@@ -2667,12 +2669,8 @@ class Handler(BaseHTTPRequestHandler):
                          % (self.share_cookie_name(share), value) + self.cookie_secure())
 
     def _count_share_download(self, share):
-        token = share["token"]
-        ip = self.client_address[0]
-        if share_hit_recent(token, ip):
-            return
-        share_hit_mark(token, ip)
-        self.cloud.bump_share_download(token, ip, self.headers.get("User-Agent") or "")
+        self.cloud.bump_share_download(share["token"], self.client_address[0],
+                                       self.headers.get("User-Agent") or "")
 
     def handle_share_download(self, share, q):
         base = self.cloud.share_abs(share)
@@ -2680,8 +2678,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_share_error("文件已被删除", 404)
         token = share["token"]
         if (share.get("max_downloads")
-                and int(share.get("downloads", 0)) >= int(share["max_downloads"])
-                and not share_hit_recent(token, self.client_address[0])):
+                and int(share.get("downloads", 0)) >= int(share["max_downloads"])):
             return self.send_share_error("下载次数已经用完了", 403)
         if q.get("zip", ["0"])[0] == "1" and share.get("is_dir"):
             got = self.cloud.zip_dir(share.get("path") or "")
@@ -2689,8 +2686,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_share_error("文件夹不存在", 404)
             tmp_name, zname = got
             try:
+                total = os.path.getsize(tmp_name)
                 result = self.send_fs_file(tmp_name, download=zname)
-                self._count_share_download(share)
+                if result >= total:
+                    self._count_share_download(share)
                 return result
             finally:
                 try:
@@ -2708,10 +2707,12 @@ class Handler(BaseHTTPRequestHandler):
             if not os.path.isfile(target):
                 return self.fail("文件不存在", 404)
             result = self.send_fs_file(target, download=os.path.basename(target))
-            self._count_share_download(share)
+            if result >= os.path.getsize(target):
+                self._count_share_download(share)
             return result
         result = self.send_fs_file(base, download=os.path.basename(base))
-        self._count_share_download(share)
+        if result >= os.path.getsize(base):
+            self._count_share_download(share)
         return result
 
     def do_POST(self):
