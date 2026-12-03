@@ -1447,13 +1447,18 @@ async function actionShare(item) {
 }
 
 async function showShareLink(share, password, maxDownloads) {
-  const localUrl = location.origin + share.url;
   let publicBase = '';
+  let lanBase = location.origin;
   try {
     const sys = await api(API + '/system');
-    const tun = (sys.system && sys.system.tunnel) || {};
+    const system = sys.system || {};
+    const tun = system.tunnel || {};
     if (tun.state === 'running' && tun.url) publicBase = String(tun.url).replace(/\/+$/, '');
-  } catch (e) { /* 非管理员就只给局域网地址 */ }
+    const addrs = Array.isArray(system.addresses) ? system.addresses : [];
+    const lan = addrs.find((a) => a && a.kind === 'lan' && a.ip);
+    if (lan) lanBase = 'http://' + lan.ip + ':' + (system.port || 8899);
+  } catch (e) { /* 拿不到系统信息就用当前地址 */ }
+  const localUrl = lanBase + share.url;
   const publicUrl = publicBase ? publicBase + share.url : '';
   const code = password ? ('提取码：' + password) : '';
   const copyText = async (text, label) => {
@@ -1467,7 +1472,7 @@ async function showShareLink(share, password, maxDownloads) {
     (publicUrl ? ' · 发给外面的人用「公网」那条' : ' · 只有同一个 WiFi 下能打开') + '</p>' +
     (password ? '<div class="share-result"><span>提取码</span><b>' + escapeHtml(password) + '</b></div>' : '') +
     (maxDownloads ? '<div class="share-result"><span>下载次数上限</span><b>' + maxDownloads + ' 次</b></div>' : '') +
-    '<div class="share-label">局域网（同一个 WiFi）</div>' +
+    '<div class="share-label">局域网（同一个 WiFi 的其它设备）</div>' +
     '<input type="text" id="shareUrlLocal" readonly value="' + escapeHtml(localUrl) + '">' +
     (publicUrl
       ? '<div class="share-label">公网（发给外面的人）</div>' +
@@ -1527,8 +1532,24 @@ async function actionShareStats(share) {
 }
 
 async function copyShareLink(share) {
-  const url = location.origin + share.url;
-  try { await navigator.clipboard.writeText(url); toast('分享链接已复制', 'ok'); }
+  let base = location.origin;
+  let label = '分享链接';
+  try {
+    const sys = await api(API + '/system');
+    const system = sys.system || {};
+    const tun = system.tunnel || {};
+    if (tun.state === 'running' && tun.url) {
+      base = String(tun.url).replace(/\/+$/, '');
+      label = '公网分享链接';
+    } else {
+      const addrs = Array.isArray(system.addresses) ? system.addresses : [];
+      const lan = addrs.find((a) => a && a.kind === 'lan' && a.ip);
+      if (lan) base = 'http://' + lan.ip + ':' + (system.port || 8899);
+      label = '局域网分享链接';
+    }
+  } catch (e) { /* 拿不到就用当前地址 */ }
+  const url = base + share.url;
+  try { await navigator.clipboard.writeText(url); toast(label + '已复制', 'ok'); }
   catch (e) { toast('复制失败：' + url, 'err'); }
 }
 

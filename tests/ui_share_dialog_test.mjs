@@ -16,7 +16,7 @@ function makeDom(tunnel) {
     return els[id]
   }
   const location = { origin: 'http://192.168.0.101:8899' }
-  const api = async () => ({ system: { tunnel } })
+  const api = async () => ({ system: { tunnel, port: 8899, addresses: tunnel && tunnel.state === 'running' ? [{ kind: 'lan', ip: '192.168.0.101' }, { kind: 'mobile', ip: '10.0.0.2' }] : [] } })
   const escapeHtml = (s) => String(s)
   const fmtTime = () => '2026-12-10 17:13'
   const toast = () => {}
@@ -41,7 +41,7 @@ const share = { url: '/s/abcdef0123456789abcdef0123456789', expires_at: 0, token
     ['包含局域网', html.includes('局域网')],
     ['包含公网', html.includes('公网')],
     ['公网地址正确', html.includes('https://demo.trycloudflare.com/s/abcdef0123456789abcdef0123456789')],
-    ['局域网地址正确', html.includes('http://192.168.0.101:8899/s/abcdef0123456789abcdef0123456789')],
+    ['局域网用真实IP', html.includes('http://192.168.0.101:8899/s/abcdef0123456789abcdef0123456789')],
     ['提取码展示', html.includes('2468')],
     ['次数展示', html.includes('10 次')],
     ['有复制公网按钮', html.includes('dlgCopyPublic')],
