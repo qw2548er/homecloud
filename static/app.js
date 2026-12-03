@@ -1430,39 +1430,52 @@ async function actionShare(item) {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path: item._path, hours: Number(hours), password, max_downloads: maxDownloads }),
       });
-      showShareLink(j.share, password, maxDownloads);
+      await showShareLink(j.share, password, maxDownloads);
     } catch (e) { toast(e.message, 'err'); }
   };
 }
 
-function showShareLink(share, password, maxDownloads) {
-  const url = location.origin + share.url;
+async function showShareLink(share, password, maxDownloads) {
+  const localUrl = location.origin + share.url;
+  let publicBase = '';
+  try {
+    const sys = await api(API + '/system');
+    const tun = (sys.system && sys.system.tunnel) || {};
+    if (tun.state === 'running' && tun.url) publicBase = String(tun.url).replace(/\/+$/, '');
+  } catch (e) { /* 非管理员就只给局域网地址 */ }
+  const publicUrl = publicBase ? publicBase + share.url : '';
+  const code = password ? ('提取码：' + password) : '';
+  const copyText = async (text, label) => {
+    try { await navigator.clipboard.writeText(text); toast(label + '已复制', 'ok'); }
+    catch (e) { toast('复制失败，请手动复制', 'err'); }
+  };
   const d = $('dialog');
   d.innerHTML =
     '<h3>分享链接已生成</h3>' +
     '<p>' + (share.expires_at ? ('有效期到 ' + fmtTime(share.expires_at)) : '永久有效') +
-    ' · 对方要在同一个局域网里才能打开</p>' +
+    (publicUrl ? ' · 发给外面的人用「公网」那条' : ' · 只有同一个 WiFi 下能打开') + '</p>' +
     (password ? '<div class="share-result"><span>提取码</span><b>' + escapeHtml(password) + '</b></div>' : '') +
     (maxDownloads ? '<div class="share-result"><span>下载次数上限</span><b>' + maxDownloads + ' 次</b></div>' : '') +
-    '<input type="text" id="shareUrlInput" readonly value="' + escapeHtml(url) + '">' +
-    '<div class="dialog-actions"><button class="btn" id="dlgClose">关闭</button>' +
-    '<button class="btn primary" id="dlgCopy">复制链接</button></div>';
+    '<div class="share-label">局域网（同一个 WiFi）</div>' +
+    '<input type="text" id="shareUrlLocal" readonly value="' + escapeHtml(localUrl) + '">' +
+    (publicUrl
+      ? '<div class="share-label">公网（发给外面的人）</div>' +
+        '<input type="text" id="shareUrlPublic" readonly value="' + escapeHtml(publicUrl) + '">'
+      : '<p class="sys-note">要发给不在同一个 WiFi 的人：去系统设置 → 网络开启内网穿透后，再生成一次分享。</p>') +
+    '<div class="dialog-actions">' +
+    (publicUrl
+      ? '<button class="btn primary" id="dlgCopyPublic">复制公网链接</button>'
+      : '') +
+    '<button class="btn" id="dlgCopyLocal">复制局域网链接</button>' +
+    '<button class="btn" id="dlgClose">关闭</button></div>' +
+    (publicUrl ? '<p class="sys-note">公网地址重启服务后会变，旧链接会失效。</p>' : '');
   $('overlay').hidden = false;
-  const inp = $('shareUrlInput');
-  inp.focus();
-  inp.select();
-  const payload = url + (password ? ('\n提取码：' + password) : '');
-  const doCopy = async () => {
-    try { await navigator.clipboard.writeText(payload); toast('链接已复制', 'ok'); }
-    catch (e) {
-      try { inp.select(); document.execCommand('copy'); toast('链接已复制', 'ok'); }
-      catch (err) { toast('复制失败，请手动复制', 'err'); }
-    }
-  };
-  $('dlgCopy').onclick = doCopy;
+  const payload = (u) => u + (code ? (String.fromCharCode(10) + code) : '');
+  const pubBtn = $('dlgCopyPublic');
+  if (pubBtn) pubBtn.onclick = () => copyText(payload(publicUrl), '公网链接');
+  $('dlgCopyLocal').onclick = () => copyText(payload(localUrl), '局域网链接');
   $('dlgClose').onclick = () => { closeDialog(); load(); };
 }
-
 async function actionShareStats(share) {
   try {
     const j = await api(API + '/share/stats?token=' + encodeURIComponent(share.token));

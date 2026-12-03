@@ -44,7 +44,7 @@ STATIC_DIR = os.path.join(APP_DIR, "static")
 TRASH = ".trash"
 SHARES_FILE = ".shares.json"
 CHUNK = 1 << 20
-VERSION = "1.9.8"
+VERSION = "1.9.9"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -2264,7 +2264,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not os.path.exists(idx):
                     return self.fail("缺少 static/index.html", 500)
                 with open(idx, "rb") as f:
-                    return self.send_bytes(f.read(), "text/html; charset=utf-8")
+                    html = f.read().replace(b"__V__", VERSION.encode("utf-8"))
+                return self.send_bytes(html, "text/html; charset=utf-8")
             if path == "/favicon.ico":
                 self.send_response(204)
                 self.end_headers()
