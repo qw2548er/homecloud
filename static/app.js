@@ -752,6 +752,7 @@ function renderBackupView() {
       '<span class="bp-snap-sub">' + escapeHtml(sub) + '</span></div>' +
       '<button class="btn ghost sm" data-bact="browse" data-snap="' + escapeHtml(s.id) + '">浏览</button>' +
       '<button class="btn ghost sm" data-bact="detail" data-snap="' + escapeHtml(s.id) + '">详情</button>' +
+      '<button class="btn ghost sm" data-bact="share" data-snap="' + escapeHtml(s.id) + '">分享</button>' +
       '<button class="btn ghost sm" data-bact="restore" data-snap="' + escapeHtml(s.id) + '">恢复</button>' +
       '<button class="btn ghost danger sm" data-bact="delete" data-snap="' + escapeHtml(s.id) + '">删除</button></div>';
   }).join('') : '<p class="sys-note">还没有备份记录，点上面的「立即备份」试一次。</p>';
@@ -828,6 +829,7 @@ function renderBackupView() {
       else if (act === 'detail') actionBackupDetail(sid);
       else if (act === 'restore') actionBackupRestore(sid);
       else if (act === 'delete') actionBackupDelete(sid);
+      else if (act === 'share') actionBackupShare(sid);
     };
   });
   p.querySelectorAll('[data-del-src]').forEach((btn) => {
@@ -980,6 +982,97 @@ async function actionBackupRestore(sid) {
     });
     const r = j.restore || {};
     toast('已恢复 ' + (r.restored || 0) + ' 个文件到 ' + (r.dest || dest), 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+}
+async function backupShareBases() {
+  const out = { lan: location.origin, public: '' };
+  try {
+    const j = await api(API + '/system');
+    const sys = j.system || {};
+    const addrs = Array.isArray(sys.addresses) ? sys.addresses : [];
+    const lan = addrs.find((a) => a && a.kind === 'lan' && a.ip);
+    if (lan) out.lan = 'http://' + lan.ip + ':' + (sys.port || 8899);
+    const tun = sys.tunnel || {};
+    if (tun.state === 'running' && tun.url) out.public = String(tun.url).replace(/\/+$/, '');
+  } catch (e) { /* 用当前地址 */ }
+  return out;
+}
+async function actionBackupShare(sid) {
+  let shares = [];
+  try {
+    shares = (await api(API + '/backup/shares')).shares || [];
+  } catch (e) { shares = []; }
+  const rows = shares.length ? shares.map((x) => {
+    const exp = x.expires_at ? fmtTime(x.expires_at) : '永久有效';
+    return '<div class="share-result"><span>' + escapeHtml(fmtSnapId(x.snapshot)) + ' · ' + escapeHtml(exp)
+      + (x.has_password ? ' · 有提取码' : '') + '</span><b>'
+      + '<button class="btn ghost danger sm" data-bsdel="' + escapeHtml(x.token) + '">取消</button></b></div>';
+  }).join('') : '<p class="sys-note">还没有备份分享链接。</p>';
+  const d = $('dialog');
+  d.innerHTML =
+    '<h3>分享这份备份</h3>' +
+    '<p>拿到链接的人不用登录，能看这份备份里的文件并下载，但不能修改你的云盘。</p>' +
+    '<div class="sys-actions" style="align-items:center">' +
+    '<select class="sys-input" id="bsHours" style="max-width:130px">' +
+    [['1', '1 天'], ['7', '7 天'], ['30', '30 天'], ['0', '永久']].map(([v, t]) => '<option value="' + v + '">' + t + '</option>').join('') + '</select>' +
+    '<input class="sys-input" id="bsPwd" placeholder="提取码（可不填）" maxlength="20" style="max-width:160px">' +
+    '<select class="sys-input" id="bsMax" style="max-width:140px">' +
+    [['0', '不限次数'], ['1', '1 次'], ['3', '3 次'], ['5', '5 次']].map(([v, t]) => '<option value="' + v + '">' + t + '</option>').join('') + '</select>' +
+    '</div>' +
+    '<div class="dialog-actions"><button class="btn" id="dlgCancel">关闭</button>' +
+    '<button class="btn primary" id="bsCreate">生成链接</button></div>' +
+    '<div class="sys-subtitle" style="margin-top:6px">已有的备份分享</div>' + rows;
+  $('overlay').hidden = false;
+  $('dlgCancel').onclick = closeDialog;
+  $('bsCreate').onclick = () => backupShareCreate(sid);
+  d.querySelectorAll('[data-bsdel]').forEach((btn) => {
+    btn.onclick = async () => {
+      try {
+        await api(API + '/backup/share', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'delete', token: btn.getAttribute('data-bsdel') }) });
+        toast('已取消这个备份分享', 'ok');
+        actionBackupShare(sid);
+      } catch (e) { toast(e.message, 'err'); }
+    };
+  });
+}
+async function backupShareCreate(sid) {
+  const hours = Number(($('bsHours') || {}).value || 0);
+  const password = ($('bsPwd') || {}).value || '';
+  const maxDownloads = Number(($('bsMax') || {}).value || 0);
+  try {
+    const j = await api(API + '/backup/share', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ snapshot: sid, hours, password, max_downloads: maxDownloads }),
+    });
+    const token = j.share.token;
+    const bases = await backupShareBases();
+    const lanUrl = bases.lan + '/b/' + token;
+    const pubUrl = bases.public ? bases.public + '/b/' + token : '';
+    const codeText = password ? ('提取码：' + password) : '';
+    const payload = (u) => u + (codeText ? (String.fromCharCode(10) + codeText) : '');
+    const d = $('dialog');
+    d.innerHTML =
+      '<h3>备份分享已生成</h3>' +
+      '<p>' + (hours ? ('有效期 ' + hours + ' 天') : '永久有效') + ' · ' + (maxDownloads ? (maxDownloads + ' 次下载') : '不限次数') + '</p>' +
+      (password ? '<div class="share-result"><span>提取码</span><b>' + escapeHtml(password) + '</b></div>' : '') +
+      '<div class="share-label">局域网（同一个 WiFi）</div>' +
+      '<input type="text" id="bsUrlLan" readonly value="' + escapeHtml(lanUrl) + '">' +
+      (pubUrl ? ('<div class="share-label">公网（发给外面的人）</div>' +
+        '<input type="text" id="bsUrlPub" readonly value="' + escapeHtml(pubUrl) + '">') : '') +
+      '<div class="dialog-actions">' +
+      (pubUrl ? '<button class="btn primary" id="bsCopyPub">复制公网链接</button>' : '') +
+      '<button class="btn" id="bsCopyLan">复制局域网链接</button>' +
+      '<button class="btn" id="dlgClose">关闭</button></div>' +
+      (pubUrl ? '<p class="sys-note">公网地址重启服务后会变，旧链接会失效。</p>' : '');
+    $('overlay').hidden = false;
+    const copy = async (text, label) => {
+      try { await navigator.clipboard.writeText(text); toast(label + '已复制', 'ok'); }
+      catch (e) { toast('复制失败，请手动复制', 'err'); }
+    };
+    $('dlgClose').onclick = closeDialog;
+    $('bsCopyLan').onclick = () => copy(payload(lanUrl), '局域网链接');
+    if (pubUrl) $('bsCopyPub').onclick = () => copy(payload(pubUrl), '公网链接');
   } catch (e) { toast(e.message, 'err'); }
 }
 async function actionBackupDelete(sid) {

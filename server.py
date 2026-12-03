@@ -50,8 +50,9 @@ except Exception:  # pragma: no cover - 引擎缺失时备份功能降级
     backup_engine = None
 TRASH = ".trash"
 SHARES_FILE = ".shares.json"
+BSHARES_FILE = ".bshares.json"
 CHUNK = 1 << 20
-VERSION = "2.0.2"
+VERSION = "2.0.3"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -1386,6 +1387,101 @@ def share_error_html(msg):
     ) % (SHARE_CSS, SHARE_LOGO, html.escape(msg))
 
 
+def backup_share_landing_html(share, device, snapshot, stats, total_bytes, unlocked):
+    exp = ("永久有效" if not share.get("expires_at")
+           else time.strftime("%Y-%m-%d %H:%M", time.localtime(share["expires_at"])))
+    size_text = human_size(total_bytes)
+    files = int((stats or {}).get("files") or 0)
+    views = int(share.get("views") or 0)
+    downloads = int(share.get("downloads") or 0)
+    stats_bits = []
+    if views:
+        stats_bits.append("已被访问 %d 次" % views)
+    if downloads:
+        stats_bits.append("已下载 %d 次" % downloads)
+    stats_line = (" · " + " · ".join(stats_bits)) if stats_bits else ""
+    token = share.get("token") or ""
+    if not unlocked:
+        body = ('<div class="body"><p class="note">这个备份分享需要提取码，输入后查看。</p>'
+                '<form method="POST" action="/b/%s/unlock" class="pwd">'
+                '<input type="password" name="password" placeholder="请输入提取码" autofocus>'
+                '<button class="btn" type="submit">进入</button></form></div>') % token
+    else:
+        body = ('<div class="body"><p class="note">点下面的按钮查看这份备份里的文件，可以直接下载。</p>'
+                '<div class="bar"><a class="btn" href="/b/%s/browse">浏览备份</a></div></div>') % token
+    return (
+        "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>备份分享 · 我的云盘</title><style>%s"
+        ".pwd{display:flex;gap:8px;padding:6px 8px 14px}"
+        ".pwd input{flex:1;height:40px;border:1px solid #d9e2ee;border-radius:9px;padding:0 12px;font-size:14px}"
+        "</style></head><body>"
+        "<div class='card'><div class='head'><div class='logo'>%s</div>"
+        "<div><div class='title'>手机备份 · %s</div>"
+        "<div class='meta'>备份时间 %s · %d 个文件 · 共 %s · 有效期 %s</div></div></div>"
+        "%s"
+        "<div class='foot'>来自「我的云盘」· 自己家的网盘，不花一分钱%s</div>"
+        "</div></body></html>"
+    ) % (SHARE_CSS, SHARE_LOGO, html.escape(device), html.escape(snapshot),
+         files, size_text, exp, body, stats_line)
+
+
+def backup_share_browse_html(share, data, browse):
+    device = html.escape(data.get("device") or "")
+    prefix = data.get("path") or ""
+    token = share.get("token") or ""
+    entries = data.get("entries") or []
+    stats = data.get("stats") or {}
+    total = int(data.get("total") or 0)
+    crumbs = ["<a class='crumb' href='/b/%s/browse'>全部</a>" % token]
+    parts = prefix.split("/") if prefix else []
+    acc = ""
+    for idx, part in enumerate(parts):
+        acc = part if not acc else acc + "/" + part
+        if idx == len(parts) - 1:
+            crumbs.append("<b>%s</b>" % html.escape(part))
+        else:
+            crumbs.append("<a class='crumb' href='/b/%s/browse?path=%s'>%s</a>"
+                          % (token, urllib.parse.quote(acc), html.escape(part)))
+    rows = []
+    if prefix:
+        parent = "/".join(parts[:-1])
+        rows.append("<li><a class='row' href='/b/%s/browse%s'><span class='fname'>↩ 返回上一级</span>"
+                    "<span class='fsize'></span><span class='fbtn'></span></a></li>"
+                    % (token, ("?path=" + urllib.parse.quote(parent)) if parent else ""))
+    for entry in entries:
+        name = html.escape(entry.get("name") or "")
+        if entry.get("is_dir"):
+            full = (prefix + "/" if prefix else "") + entry.get("name")
+            href = "/b/%s/browse?path=%s" % (token, urllib.parse.quote(full))
+            rows.append("<li><a class='row' href='%s'><span class='fname'>📁 %s</span>"
+                        "<span class='fsize'>%d 项</span><span class='fbtn'>打开</span></a></li>"
+                        % (href, name, int(entry.get("count") or 0)))
+        else:
+            rel = entry.get("rel") or (prefix + "/" if prefix else "") + entry.get("name")
+            href = "/b/%s/file?rel=%s" % (token, urllib.parse.quote(str(rel)))
+            rows.append("<li><a class='row' href='%s'><span class='fname'>📄 %s</span>"
+                        "<span class='fsize'>%s</span><span class='fbtn'>下载</span></a></li>"
+                        % (href, name, human_size(entry.get("size") or 0)))
+    if not rows:
+        rows.append("<li style='padding:16px 8px;color:#9aa8bd'>空备份</li>")
+    return (
+        "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>备份文件 · 我的云盘</title><style>%s"
+        ".crumb{color:#2563eb;text-decoration:none;font-size:12.5px}"
+        ".crumbs{padding:14px 8px 2px;font-size:12.5px;color:#93a2b8}"
+        "</style></head><body>"
+        "<div class='card'><div class='head'><div class='logo'>%s</div>"
+        "<div><div class='title'>%s 的备份</div>"
+        "<div class='meta'>共 %d 个文件 · 快照 %s</div></div></div>"
+        "<div class='body'><div class='crumbs'>%s</div><ul>%s</ul></div>"
+        "<div class='foot'>来自「我的云盘」· 只读备份分享</div>"
+        "</div></body></html>"
+    ) % (SHARE_CSS, SHARE_LOGO, device, total, html.escape(share.get("snapshot") or ""),
+         " / ".join(crumbs), "".join(rows))
+
+
 def share_password_html(share, cookie_name):
     name = html.escape(share.get("name") or "文件")
     token = share.get("token") or ""
@@ -1419,6 +1515,7 @@ class Cloud:
         self.auth = auth
         self._usage_lock = threading.Lock()
         self.shares_lock = threading.Lock()
+        self.bshares_lock = threading.Lock()
         self._usage_cache = None
         self._usage_ts = 0
         os.makedirs(self._root, exist_ok=True)
@@ -1488,7 +1585,7 @@ class Cloud:
         except OSError as e:
             raise ValueError("无法读取文件夹：%s" % e)
         for name in names:
-            if name in (TRASH, SHARES_FILE):
+            if name in (TRASH, SHARES_FILE, BSHARES_FILE):
                 continue
             if name.startswith(".hcpart-"):
                 continue
@@ -1513,7 +1610,7 @@ class Cloud:
             rel_base = os.path.relpath(base, self.root)
             rel_base = "" if rel_base == "." else rel_base.replace(os.sep, "/")
             for name in dirs + files:
-                if name in (TRASH, SHARES_FILE):
+                if name in (TRASH, SHARES_FILE, BSHARES_FILE):
                     continue
                 if kw in name.lower():
                     abs_p = os.path.join(base, name)
@@ -1743,6 +1840,93 @@ class Cloud:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(shares, f, ensure_ascii=False, indent=1)
         os.replace(tmp, p)
+
+    # ---------- 备份分享（只读） ----------
+    def bshares_path(self):
+        return os.path.join(self.root, BSHARES_FILE)
+
+    def _load_bshares(self):
+        p = self.bshares_path()
+        if not os.path.exists(p):
+            return {}
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _save_bshares(self, shares):
+        p = self.bshares_path()
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(shares, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, p)
+
+    def create_backup_share(self, snapshot, device, hours=0, password="", max_downloads=0):
+        try:
+            hours = float(hours or 0)
+        except (TypeError, ValueError):
+            hours = 0
+        now = int(time.time())
+        token = uuid.uuid4().hex
+        rec = {"token": token, "snapshot": str(snapshot), "device": str(device),
+               "created_at": now,
+               "expires_at": (now + int(hours * 3600)) if hours > 0 else 0,
+               "views": 0, "downloads": 0,
+               "max_downloads": int(max_downloads or 0)}
+        password = (password or "").strip()
+        if password:
+            salt = secrets.token_hex(16)
+            rec["pass_salt"] = salt
+            rec["pass_hash"] = _hash_password(password, salt)
+        with self.bshares_lock:
+            shares = self._load_bshares()
+            shares[token] = rec
+            self._save_bshares(shares)
+        return rec
+
+    def list_backup_shares(self):
+        with self.bshares_lock:
+            shares = self._load_bshares()
+        out = []
+        now = time.time()
+        for token, rec in shares.items():
+            item = {k: rec.get(k) for k in
+                    ("token", "snapshot", "device", "created_at", "expires_at",
+                     "views", "downloads", "max_downloads")}
+            item["has_password"] = bool(rec.get("pass_hash"))
+            item["expired"] = bool(rec.get("expires_at") and rec["expires_at"] < now)
+            out.append(item)
+        out.sort(key=lambda x: -int(x.get("created_at") or 0))
+        return out
+
+    def get_backup_share(self, token):
+        with self.bshares_lock:
+            rec = self._load_bshares().get(token)
+        if not rec:
+            return None
+        if rec.get("expires_at") and rec["expires_at"] < time.time():
+            return None
+        return rec
+
+    def delete_backup_share(self, token):
+        with self.bshares_lock:
+            shares = self._load_bshares()
+            if token not in shares:
+                return False
+            shares.pop(token, None)
+            self._save_bshares(shares)
+        return True
+
+    def bump_backup_share(self, token, kind="views"):
+        with self.bshares_lock:
+            shares = self._load_bshares()
+            rec = shares.get(token)
+            if not rec:
+                return
+            rec[kind] = int(rec.get(kind) or 0) + 1
+            self._save_bshares(shares)
 
     def create_share(self, rel, hours=0, owner="_owner", password="", max_downloads=0):
         abs_p, rel_norm = self.safe(rel)
@@ -2348,7 +2532,7 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 names = []
             for name in names:
-                if name in (TRASH, SHARES_FILE) or name.startswith(".hcpart-"):
+                if name in (TRASH, SHARES_FILE, BSHARES_FILE) or name.startswith(".hcpart-"):
                     continue
                 out.append(os.path.join(abs_path, name))
         return out
@@ -2638,6 +2822,8 @@ class Handler(BaseHTTPRequestHandler):
             # 分享页：公开访问，不需要登录（链接本身就是凭证）
             if path.startswith("/s/"):
                 return self.handle_share(path, q)
+            if path.startswith("/b/"):
+                return self.handle_backup_share(path, q)
 
             # WebDAV：独立的 Basic 鉴权
             if self._is_webdav():
@@ -2739,6 +2925,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/backup":
                 self.require_admin()
                 return self.json({"ok": True, "backup": backup_status()})
+            if path == "/api/backup/shares":
+                self.require_admin()
+                return self.json({"ok": True, "shares": self.cloud.list_backup_shares()})
             if path == "/api/backup/browse":
                 self.require_admin()
                 sid = (q.get("id") or [""])[0]
@@ -2886,6 +3075,82 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     # ---------- 分享页面（公开，无需登录） ----------
+    # ---------- 备份分享页（公开，只读） ----------
+    def _bshare_cookie_name(self, share):
+        return "bshare_" + share["token"]
+
+    def _bshare_unlocked(self, share):
+        if not share.get("pass_hash"):
+            return True
+        cookie = self.headers.get("Cookie", "") or ""
+        want = hashlib.sha256(("bshare|" + share["token"] + "|" + share["pass_hash"]).encode()).hexdigest()
+        m = re.search(r"(?:^|;\s*)" + re.escape(self._bshare_cookie_name(share)) + r"=([0-9a-f]+)", cookie)
+        return bool(m and m.group(1) == want)
+
+    def _send_html_page(self, text, code=200):
+        data = text.encode("utf-8")
+        self.send_headers(code, "text/html; charset=utf-8", len(data))
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _bshare_manifest_info(self, share):
+        root = getattr(self.cloud, "_root", "")
+        try:
+            manifest = backup_engine.load_manifest(root, share.get("device") or "", share.get("snapshot") or "")
+        except Exception:
+            return None, 0
+        total = sum(int(f.get("size") or 0) for f in (manifest.get("files") or [])) \
+            + sum(int(f.get("size") or 0) for f in (manifest.get("data") or []))
+        return manifest, total
+
+    def handle_backup_share(self, path, q):
+        m = re.match(r"^/b/([0-9a-f]{32})(/browse|/file)?/?$", path)
+        if not m:
+            return self._send_html_page(share_error_html("页面不存在"), 404)
+        token, sub = m.group(1), m.group(2) or ""
+        share = self.cloud.get_backup_share(token)
+        if not share:
+            return self._send_html_page(share_error_html("链接已过期或被取消"), 404)
+        if not self._bshare_unlocked(share):
+            return self._send_html_page(backup_share_landing_html(
+                share, share.get("device") or "", share.get("snapshot") or "", {}, 0, False))
+        if sub == "":
+            manifest, total = self._bshare_manifest_info(share)
+            if manifest is None:
+                return self._send_html_page(share_error_html("备份不存在或已被删除"), 404)
+            self.cloud.bump_backup_share(token, "views")
+            return self._send_html_page(backup_share_landing_html(
+                share, share.get("device") or "", share.get("snapshot") or "",
+                manifest.get("stats") or {}, total, True))
+        if sub == "/browse":
+            prefix = (q.get("path") or [""])[0]
+            try:
+                data = backup_engine.browse_snapshot(
+                    getattr(self.cloud, "_root", ""), share.get("device") or "",
+                    share.get("snapshot") or "", prefix)
+            except Exception:
+                return self._send_html_page(share_error_html("备份不存在或已被删除"), 404)
+            return self._send_html_page(backup_share_browse_html(share, data, data))
+        rel = (q.get("rel") or [""])[0]
+        if not rel:
+            return self._send_html_page(share_error_html("缺少文件参数"), 400)
+        if (share.get("max_downloads")
+                and int(share.get("downloads") or 0) >= int(share["max_downloads"])):
+            return self._send_html_page(share_error_html("下载次数已经用完了"), 403)
+        try:
+            abs_p = backup_engine.resolve_entry(getattr(self.cloud, "_root", ""),
+                                                share.get("device") or "",
+                                                share.get("snapshot") or "", rel)
+        except Exception:
+            abs_p = ""
+        if not abs_p or not os.path.isfile(abs_p):
+            return self._send_html_page(share_error_html("文件不存在"), 404)
+        self.send_fs_file(abs_p, download=os.path.basename(rel))
+        if getattr(self, "_sent_ok_eof", False):
+            self.cloud.bump_backup_share(token, "downloads")
+
     def handle_share(self, path, q):
         m = re.match(r"^/s/([0-9a-f]{32})(/download)?/?$", path)
         if not m:
@@ -3018,6 +3283,37 @@ class Handler(BaseHTTPRequestHandler):
             path = parsed.path
             q = urllib.parse.parse_qs(parsed.query)
 
+            m = re.match(r"^/b/([0-9a-f]{32})/unlock/?$", path)
+            if m:
+                token = m.group(1)
+                share = self.cloud.get_backup_share(token)
+                if not share:
+                    return self.fail("链接已过期或被取消", 404)
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length) if length else b""
+                try:
+                    form = urllib.parse.parse_qs(raw.decode("utf-8", "ignore"))
+                except Exception:
+                    form = {}
+                pwd = (form.get("password") or [""])[0]
+                salt = share.get("pass_salt") or ""
+                try:
+                    ok = hmac.compare_digest(_hash_password(pwd, salt), share.get("pass_hash") or "")
+                except Exception:
+                    ok = False
+                if not ok:
+                    security_log("share_pw_fail", ip=self.client_address[0], path=self.path,
+                                 ua=self.headers.get("User-Agent") or "")
+                    return self.fail("提取码不对", 403)
+                value = hashlib.sha256(("bshare|" + token + "|" + share["pass_hash"]).encode()).hexdigest()
+                self.send_response(302)
+                self.send_header("Location", "/b/" + token)
+                self.send_header("Set-Cookie",
+                                 "%s=%s; Path=/; Max-Age=86400; HttpOnly; SameSite=Lax"
+                                 % (self._bshare_cookie_name(share), value) + self.cookie_secure())
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             m = re.match(r"^/s/([0-9a-f]{32})/unlock/?$", path)
             if m:
                 token = m.group(1)
@@ -3267,6 +3563,34 @@ class Handler(BaseHTTPRequestHandler):
                 self.require_admin()
                 data = self.read_json()
                 return self.ok(photo=photo_backup_update(data, self.cloud))
+            if path == "/api/backup/share":
+                self.require_admin()
+                data = self.read_json()
+                action = str(data.get("action") or "create")
+                if action == "delete":
+                    token = str(data.get("token") or "").strip()
+                    if not token:
+                        raise ValueError("缺少分享 token")
+                    return self.ok(deleted=bool(self.cloud.delete_backup_share(token)))
+                snapshot = str(data.get("snapshot") or "").strip()
+                if not snapshot:
+                    raise ValueError("缺少快照 id")
+                if backup_engine is None:
+                    raise ValueError("备份引擎缺失")
+                settings, cfg = backup_settings()
+                device = str(data.get("device") or cfg.get("device") or "我的手机")
+                try:
+                    backup_engine.load_manifest(settings.get("root") or "", device, snapshot)
+                except Exception:
+                    raise ValueError("备份不存在")
+                try:
+                    max_downloads = int(data.get("max_downloads") or 0)
+                except (TypeError, ValueError):
+                    max_downloads = 0
+                rec = self.cloud.create_backup_share(snapshot, device, data.get("hours") or 0,
+                                                     str(data.get("password") or "").strip(),
+                                                     max_downloads)
+                return self.ok(share=rec)
             if path == "/api/backup/settings":
                 self.require_admin()
                 data = self.read_json()
