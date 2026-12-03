@@ -282,6 +282,8 @@ async function load() {
       j = {};
     } else if (state.view === 'backup') {
       await refreshBackup();
+      const u = await api(API + '/usage');
+      state.usage = u.usage;
       state.entries = [];
       j = {};
     } else if (state.view === 'shares') {
@@ -685,10 +687,21 @@ async function refreshBackup() {
 }
 function startBackupPoll() {
   if (state.backupTimer) return;
+  const snapshot = (b) => JSON.stringify(b ? {
+    r: b.running, lr: b.last_run, n: (b.snapshots || []).length,
+    res: b.last_result, tot: b.total_bytes,
+  } : null);
   state.backupTimer = setInterval(async () => {
     if (state.view !== 'backup') return;
-    try { await refreshBackup(); renderBackupView(); } catch (e) { /* 下一轮再试 */ }
-  }, 4000);
+    if (!$('overlay').hidden) return; // 弹窗打开时不重绘，避免打断操作
+    const page = $('backupPage');
+    const top = page ? page.scrollTop : 0;
+    const before = snapshot(state.backupData);
+    try { await refreshBackup(); } catch (e) { return; }
+    if (snapshot(state.backupData) === before) return;
+    renderBackupView();
+    if (page) page.scrollTop = top;
+  }, 6000);
 }
 function stopBackupPoll() {
   if (state.backupTimer) { clearInterval(state.backupTimer); state.backupTimer = null; }
@@ -731,7 +744,8 @@ function renderBackupView() {
   const dataRows = (b.data_sources || []).map((s, i) => backupSourceRow(s, i, true)).join('');
   const snaps = b.snapshots || [];
   const snapRows = snaps.length ? snaps.map((s) => {
-    const sub = s.files + ' 个文件 · 新增 ' + s.copied + ' · 共 ' + fmtSize(s.stored_bytes || s.bytes)
+    const sub = s.files + ' 个文件 · 内容 ' + fmtSize(s.content_bytes || s.bytes)
+      + ' · 本次新增 ' + fmtSize(s.stored_bytes || 0)
       + (s.data ? (' · 数据 ' + s.data + ' 个') : '');
     return '<div class="bp-snap">' +
       '<div class="bp-snap-main"><span class="bp-snap-date">' + escapeHtml(fmtSnapId(s.id)) + '</span>' +
@@ -876,14 +890,56 @@ async function backupSaveSettings() {
     toast('备份设置已保存', 'ok');
   } catch (e) { toast(e.message, 'err'); }
 }
-function actionBackupBrowse(sid) {
-  const b = state.backupData || {};
-  const base = sid ? ((b.backup_dir || ('备份/' + (b.device || '我的手机'))) + '/' + sid) : (b.backup_dir || ('备份/' + (b.device || '我的手机')));
-  state.view = 'all';
-  state.path = sid ? (base + '/files') : base;
-  state.search = '';
-  try { history.replaceState(null, '', '/#/' + encodeURIComponent(state.path)); } catch (e) {}
-  load();
+function actionBackupBrowse(sid, prefix) {
+  if (!sid) {
+    const b = state.backupData || {};
+    state.view = 'all';
+    state.path = b.backup_dir || ('备份/' + (b.device || '我的手机'));
+    state.search = '';
+    try { history.replaceState(null, '', '/#/' + encodeURIComponent(state.path)); } catch (e) {}
+    load();
+    return;
+  }
+  prefix = prefix || '';
+  let q;
+  try {
+    q = api(API + '/backup/browse?id=' + encodeURIComponent(sid) + '&path=' + encodeURIComponent(prefix));
+  } catch (e) { toast(e.message, 'err'); return; }
+  q.then((j) => {
+    const data = j.browse || {};
+    const entries = data.entries || [];
+    const crumbs = ['全部'].concat(prefix ? prefix.split('/') : []);
+    const crumbHtml = crumbs.map((c, i) => {
+      const target = crumbs.slice(1, i + 1).join('/');
+      return i === crumbs.length - 1
+        ? '<b>' + escapeHtml(c) + '</b>'
+        : '<a href="#" class="bp-crumb" data-prefix="' + escapeHtml(target) + '">' + escapeHtml(c) + '</a>';
+    }).join(' / ');
+    const rows = entries.map((e) => {
+      const full = (prefix ? prefix + '/' : '') + e.name;
+      if (e.is_dir) {
+        return '<div class="bp-brow" data-dir="' + escapeHtml(full) + '">' +
+          '<span class="bp-brow-name">📁 ' + escapeHtml(e.name) + '</span>' +
+          '<span class="bp-brow-sub">' + (e.count || 0) + ' 项</span></div>';
+      }
+      return '<div class="bp-brow"><span class="bp-brow-name">📄 ' + escapeHtml(e.name) + '</span>' +
+        '<span class="bp-brow-sub">' + fmtSize(e.size || 0) + '</span>' +
+        '<a class="bp-brow-dl" href="' + API + '/backup/file?id=' + encodeURIComponent(sid) + '&rel=' + encodeURIComponent(e.rel) + '">下载</a></div>';
+    }).join('') || '<p class="sys-note">这个目录是空的</p>';
+    const dlg = $('dialog');
+    dlg.innerHTML = '<h3>备份内容</h3>' +
+      '<p>' + escapeHtml(fmtSnapId(sid)) + ' · ' + (data.total || 0) + ' 个文件 · ' + crumbHtml + '</p>' +
+      '<div class="bp-browse">' + rows + '</div>' +
+      '<div class="dialog-actions"><button class="btn" id="dlgClose">关闭</button></div>';
+    $('overlay').hidden = false;
+    $('dlgClose').onclick = closeDialog;
+    dlg.querySelectorAll('.bp-crumb').forEach((a) => {
+      a.onclick = (ev) => { ev.preventDefault(); actionBackupBrowse(sid, a.getAttribute('data-prefix') || ''); };
+    });
+    dlg.querySelectorAll('[data-dir]').forEach((row) => {
+      row.onclick = () => actionBackupBrowse(sid, row.getAttribute('data-dir'));
+    });
+  }).catch((e) => toast(e.message, 'err'));
 }
 async function actionBackupDetail(sid) {
   try {

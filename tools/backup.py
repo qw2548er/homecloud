@@ -395,6 +395,8 @@ def list_snapshots(root, device):
             with open(manifest_path, "r", encoding="utf-8") as f:
                 m = json.load(f)
             st = m.get("stats") or {}
+            item["content_bytes"] = sum(int(f.get("size") or 0) for f in (m.get("files") or [])) \
+                + sum(int(f.get("size") or 0) for f in (m.get("data") or []))
             item.update({
                 "files": int(st.get("files") or 0),
                 "copied": int(st.get("copied") or 0),
@@ -424,6 +426,73 @@ def load_manifest(root, device, snapshot_id):
     path = os.path.join(snapshot_dir(root, device, snapshot_id), "manifest.json")
     with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
+
+
+def snapshot_entries(root, device, snapshot_id):
+    """返回快照的逻辑文件列表（不含目录），rel 已去掉 files/ 前缀。"""
+    manifest = load_manifest(root, device, snapshot_id)
+    out = []
+    for entry in list(manifest.get("files") or []) + list(manifest.get("data") or []):
+        rel = entry.get("rel") or ""
+        if rel.startswith("files/"):
+            rel = rel[len("files/"):]
+        elif not rel.startswith("data/"):
+            rel = rel.lstrip("/")
+        out.append({"rel": rel, "size": entry.get("size") or 0,
+                    "mtime": entry.get("mtime") or 0, "sha1": entry.get("sha1") or ""})
+    return out
+
+
+def browse_snapshot(root, device, snapshot_id, prefix=""):
+    """按目录浏览快照（秒传的文件也能看到），返回当前层的目录和文件。"""
+    manifest = load_manifest(root, device, snapshot_id)
+    prefix = str(prefix or "").strip().strip("/")
+    dir_counts = {}
+    files = []
+    for entry in snapshot_entries(root, device, snapshot_id):
+        rel = entry["rel"]
+        if prefix:
+            if not rel.startswith(prefix + "/"):
+                continue
+            rel = rel[len(prefix) + 1:]
+        if "/" in rel:
+            head = rel.split("/", 1)[0]
+            dir_counts[head] = dir_counts.get(head, 0) + 1
+        else:
+            files.append({"name": rel, "size": entry["size"], "mtime": entry["mtime"],
+                          "rel": (prefix + "/" if prefix else "") + rel})
+    entries = [{"name": name, "is_dir": True, "count": dir_counts[name]}
+               for name in sorted(dir_counts)]
+    files.sort(key=lambda x: x["name"])
+    for f in files:
+        f["is_dir"] = False
+    entries += files
+    return {"device": device, "snapshot": snapshot_id, "path": prefix,
+            "entries": entries, "stats": manifest.get("stats") or {},
+            "total": len(snapshot_entries(root, device, snapshot_id))}
+
+
+def resolve_entry(root, device, snapshot_id, rel):
+    """把逻辑 rel 解析成实际存在的文件路径（可能是别的快照里的秒传文件）。"""
+    manifest = load_manifest(root, device, snapshot_id)
+    rel = str(rel or "").strip().lstrip("/")
+    want = {"files/" + rel, "data/" + rel, rel}
+    for entry in list(manifest.get("files") or []) + list(manifest.get("data") or []):
+        if entry.get("rel") not in want:
+            continue
+        if entry.get("stored"):
+            path = os.path.join(snapshot_dir(root, device, snapshot_id), entry["rel"])
+            if os.path.isfile(path):
+                return path
+        sha1 = entry.get("sha1") or ""
+        if sha1:
+            index = load_index(root, device)
+            prev = (index.get("files") or {}).get(sha1)
+            if prev:
+                path = os.path.join(backup_base(root, device), prev["snapshot"], prev["path"])
+                if os.path.isfile(path):
+                    return path
+    return ""
 
 
 def delete_snapshot(root, device, snapshot_id):

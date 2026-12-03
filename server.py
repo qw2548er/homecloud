@@ -51,7 +51,7 @@ except Exception:  # pragma: no cover - 引擎缺失时备份功能降级
 TRASH = ".trash"
 SHARES_FILE = ".shares.json"
 CHUNK = 1 << 20
-VERSION = "2.0.0"
+VERSION = "2.0.2"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -2739,6 +2739,32 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/backup":
                 self.require_admin()
                 return self.json({"ok": True, "backup": backup_status()})
+            if path == "/api/backup/browse":
+                self.require_admin()
+                sid = (q.get("id") or [""])[0]
+                prefix = (q.get("path") or [""])[0]
+                if not sid:
+                    raise ValueError("缺少快照 id")
+                if backup_engine is None:
+                    raise ValueError("备份引擎缺失")
+                settings, cfg = backup_settings()
+                data = backup_engine.browse_snapshot(settings.get("root") or "",
+                                                     cfg.get("device") or "我的手机", sid, prefix)
+                return self.json({"ok": True, "browse": data})
+            if path == "/api/backup/file":
+                self.require_admin()
+                sid = (q.get("id") or [""])[0]
+                rel = (q.get("rel") or [""])[0]
+                if not sid or not rel:
+                    raise ValueError("参数不完整")
+                if backup_engine is None:
+                    raise ValueError("备份引擎缺失")
+                settings, cfg = backup_settings()
+                abs_p = backup_engine.resolve_entry(settings.get("root") or "",
+                                                    cfg.get("device") or "我的手机", sid, rel)
+                if not abs_p or not os.path.isfile(abs_p):
+                    return self.fail("文件不存在", 404)
+                return self.send_fs_file(abs_p, download=os.path.basename(rel))
             if path == "/api/backup/snapshot":
                 self.require_admin()
                 sid = (q.get("id") or [""])[0]
