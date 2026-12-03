@@ -112,7 +112,7 @@ const actions = {
     toast: isZh(event && event.locale) ? '已复制云盘地址' : 'Address copied',
   }),
   'hc-photo-run': () => {
-    apiPost('/api/photo', { action: 'run' })
+    apiPost('/api/backup/settings', { action: 'run' })
     return { toast: '已通知云盘开始备份' }
   },
 }
@@ -185,7 +185,7 @@ export function apply(ctx) {
               items: [
                 { label: zh ? '复制地址' : 'Copy URL', action: 'hc-copy', icon: 'copy', style: 'primary' },
                 { label: zh ? '离线任务' : 'Downloads', action: 'hc-open-downloads', icon: 'download' },
-                { label: zh ? '相册备份' : 'Photo backup', action: 'hc-open-photo', icon: 'image' },
+                { label: zh ? '手机备份' : 'Phone backup', action: 'hc-open-photo', icon: 'image' },
                 { label: zh ? '公网打开' : 'Open public', action: 'hc-open', icon: 'globe' },
               ],
             },
@@ -295,21 +295,21 @@ export function apply(ctx) {
       actions,
     })
 
-    // ---------- 相册备份面板 ----------
+    // ---------- 手机备份面板 ----------
     ctx.dshGo.panel('hc-photo', {
       view: (scope, caps) => {
         const zh = isZh(caps && caps.locale)
         return {
           type: 'stack',
-          title: zh ? '相册自动备份' : 'Photo backup',
+          title: zh ? '手机备份' : 'Phone backup',
           children: [
             {
               type: 'keyValue',
               items: [
                 { label: zh ? '状态' : 'Status', value: { $: 'data.enabled' } },
-                { label: zh ? '来源' : 'Source', value: { $: 'data.src' } },
-                { label: zh ? '存到' : 'Target', value: { $: 'data.dest' } },
-                { label: zh ? '间隔' : 'Interval', value: { $: 'data.interval' } },
+                { label: zh ? '设备' : 'Device', value: { $: 'data.device' } },
+                { label: zh ? '上次备份' : 'Last run', value: { $: 'data.lastRun' } },
+                { label: zh ? '快照' : 'Snapshots', value: { $: 'data.snapshots' } },
               ],
             },
             { type: 'callout', text: { $: 'data.lastResult' }, tone: 'info' },
@@ -328,24 +328,32 @@ export function apply(ctx) {
       data: (scope, emit, caps) => {
         const zh = isZh(caps && caps.locale)
         return poll(async () => {
-          const j = await apiGet('/api/photo')
+          const j = await apiGet('/api/backup')
           if (!j || j.error) {
-            return { enabled: '—', src: '—', dest: '—', interval: '—',
+            return { enabled: '—', device: '—', lastRun: '—', snapshots: '—',
               lastResult: zh ? '连不上云盘服务' : 'Cannot reach the cloud service',
               note: zh ? '先在手机上启动云盘服务。' : 'Start the cloud service first.' }
           }
-          const p = j.photo || {}
+          const b = j.backup || {}
+          const snaps = b.snapshots || []
+          const totalMb = Math.round((b.total_bytes || 0) / 1048576)
+          let lastRun = '—'
+          if (b.last_run) {
+            const d = new Date(b.last_run * 1000)
+            const pad = (n) => String(n).padStart(2, '0')
+            lastRun = `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+          }
           return {
-            enabled: p.enabled ? (zh ? '已开启' : 'On') : (zh ? '未开启' : 'Off'),
-            src: p.src || '—',
-            dest: p.dest || '—',
-            interval: `${p.interval_minutes || 60} ${zh ? '分钟' : 'min'}`,
-            lastResult: p.running
-              ? (zh ? '正在备份…' : 'Running…')
-              : (p.last_result || (zh ? '还没跑过' : 'Never run')),
+            enabled: b.running
+              ? (zh ? '备份中…' : 'Running…')
+              : (b.enabled ? (zh ? '自动备份已开' : 'Auto on') : (zh ? '自动备份未开' : 'Auto off')),
+            device: b.device || '—',
+            lastRun,
+            snapshots: `${snaps.length} ${zh ? '份' : 'snapshots'}${totalMb ? ' · ' + totalMb + 'MB' : ''}`,
+            lastResult: b.last_result || (zh ? '还没跑过' : 'Never run'),
             note: zh
-              ? '备份在云盘服务里跑，重复照片按 SHA1 跳过；配置在云盘「系统设置 → 应用」里改。'
-              : 'Backup runs inside the cloud service; configure it in the cloud settings page.',
+              ? '手机备份页里能改来源、立即备份、浏览快照并恢复到手机。'
+              : 'Open the Phone backup page to edit sources, run a backup, browse snapshots and restore to the phone.',
           }
         }, emit)
       },
