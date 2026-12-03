@@ -51,8 +51,10 @@ except Exception:  # pragma: no cover - 引擎缺失时备份功能降级
 TRASH = ".trash"
 SHARES_FILE = ".shares.json"
 BSHARES_FILE = ".bshares.json"
+GUESTS_FILE = ".guests.json"
+GUEST_DIR = "访客备份"
 CHUNK = 1 << 20
-VERSION = "2.0.3"
+VERSION = "2.0.4"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -117,6 +119,7 @@ SECURITY_LOG_FILE = os.path.join(SETTINGS_DIR, "security.log")
 _share_hits = {}
 _share_hits_lock = threading.Lock()
 SHARE_HIT_WINDOW = 60
+_guest_lock = threading.Lock()
 
 
 def share_hit_recent(token, ip):
@@ -1387,6 +1390,125 @@ def share_error_html(msg):
     ) % (SHARE_CSS, SHARE_LOGO, html.escape(msg))
 
 
+def guest_landing_html(guest, unlocked):
+    label = html.escape(guest.get("label") or "访客手机")
+    token = guest.get("token") or ""
+    exp = ("永久有效" if not guest.get("expires_at")
+           else time.strftime("%Y-%m-%d %H:%M", time.localtime(guest["expires_at"])))
+    if not unlocked:
+        body = ('<div class="body"><p class="note">这个备份邀请需要提取码。</p>'
+                '<form method="POST" action="/u/%s/unlock" class="pwd">'
+                '<input type="password" name="password" placeholder="请输入提取码" autofocus>'
+                '<button class="btn" type="submit">进入</button></form></div>') % token
+    else:
+        body = ('<div class="body"><p class="note">点下面的按钮，把你的手机文件备份到这台云盘。</p>'
+                '<div class="bar"><a class="btn" href="/u/%s/backup">开始备份</a></div></div>') % token
+    return (
+        "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>备份邀请 · 我的云盘</title><style>%s"
+        ".pwd{display:flex;gap:8px;padding:6px 8px 14px}"
+        ".pwd input{flex:1;height:40px;border:1px solid #d9e2ee;border-radius:9px;padding:0 12px;font-size:14px}"
+        "</style></head><body>"
+        "<div class='card'><div class='head'><div class='logo'>%s</div>"
+        "<div><div class='title'>手机备份 · %s</div>"
+        "<div class='meta'>别人发给你的备份邀请 · 有效期 %s</div></div></div>"
+        "%s<div class='foot'>来自「我的云盘」· 备份到对方家里自己的云盘</div>"
+        "</div></body></html>"
+    ) % (SHARE_CSS, SHARE_LOGO, label, exp, body)
+
+
+GUEST_PAGE_JS = r"""
+var TOKEN = %s;
+var SESSION = (function () {
+  var d = new Date(), p = function (n) { return String(n).padStart(2, '0'); };
+  return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '_' +
+    p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
+})();
+var busy = false;
+function fmt(n) {
+  if (n < 1024) return n + ' B';
+  var u = ['KB', 'MB', 'GB'], i = -1, v = n;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return (v >= 10 ? v.toFixed(1) : v.toFixed(2)) + ' ' + u[i];
+}
+function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+async function refresh() {
+  try {
+    var r = await fetch('/u/' + TOKEN + '/list');
+    var j = await r.json();
+    var rows = [], total = 0, count = 0;
+    (j.sessions || []).forEach(function (s) {
+      (s.files || []).forEach(function (f) {
+        total += f.size || 0; count++;
+        rows.push('<li><span class="fname">📄 ' + esc(f.name) + '</span><span class="fsize">' + fmt(f.size || 0) + '</span></li>');
+      });
+    });
+    document.getElementById('stat').textContent = count ? ('已备份 ' + count + ' 个文件 · 共 ' + fmt(total)) : '还没有备份文件';
+    document.getElementById('list').innerHTML = rows.slice(0, 200).join('');
+  } catch (e) {}
+}
+async function uploadOne(file) {
+  var r = await fetch('/u/' + TOKEN + '/upload', {
+    method: 'POST',
+    headers: { 'X-File-Name': encodeURIComponent(file.name), 'X-Session': SESSION },
+    body: file,
+  });
+  var j = await r.json().catch(function () { return {}; });
+  if (!r.ok || j.ok === false) throw new Error(j.error || ('上传失败 ' + r.status));
+  return j;
+}
+async function uploadMany(files) {
+  if (busy) { alert('正在备份，请稍等'); return; }
+  if (!files || !files.length) return;
+  busy = true;
+  var ok = 0, fail = 0;
+  for (var i = 0; i < files.length; i++) {
+    document.getElementById('stat').textContent = '正在备份 ' + (i + 1) + '/' + files.length + '：' + files[i].name;
+    try { await uploadOne(files[i]); ok++; } catch (e) { fail++; }
+  }
+  busy = false;
+  document.getElementById('stat').textContent = '完成：成功 ' + ok + ' 个' + (fail ? ('，失败 ' + fail + ' 个') : '');
+  refresh();
+}
+"""
+
+
+def guest_backup_html(guest):
+    label = html.escape(guest.get("label") or "访客手机")
+    token = guest.get("token") or ""
+    js = GUEST_PAGE_JS % json.dumps(token)
+    return (
+        "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>手机备份 · 我的云盘</title><style>%s"
+        ".bar input{display:none}"
+        "</style></head><body>"
+        "<div class='card'><div class='head'><div class='logo'>%s</div>"
+        "<div><div class='title'>手机备份 · %s</div>"
+        "<div class='meta'>选择手机里的照片或文件，就会备份到对方的云盘</div></div></div>"
+        "<div class='body'>"
+        "<div class='bar'>"
+        "<a class='btn' id='btnFiles'>选择文件备份</a>"
+        "<a class='btn' id='btnDir' style='background:#5b7bb2'>选择整个文件夹</a>"
+        "<input type='file' id='pickFiles' multiple>"
+        "<input type='file' id='pickDir' multiple webkitdirectory>"
+        "</div>"
+        "<p class='note' id='stat'>正在读取…</p>"
+        "<ul id='list'></ul>"
+        "<p class='note'>备份走局域网或公网传到对方家里的云盘，不上传任何第三方服务器。</p>"
+        "</div>"
+        "<div class='foot'>来自「我的云盘」· 只能看到你自己的上传</div>"
+        "</div><script>%s"
+        "document.getElementById('btnFiles').onclick = function () { document.getElementById('pickFiles').click(); };"
+        "document.getElementById('btnDir').onclick = function () { document.getElementById('pickDir').click(); };"
+        "document.getElementById('pickFiles').onchange = function () { uploadMany(this.files); this.value = ''; };"
+        "document.getElementById('pickDir').onchange = function () { uploadMany(this.files); this.value = ''; };"
+        "refresh();"
+        "</script></body></html>"
+    ) % (SHARE_CSS, SHARE_LOGO, label, js)
+
+
 def backup_share_landing_html(share, device, snapshot, stats, total_bytes, unlocked):
     exp = ("永久有效" if not share.get("expires_at")
            else time.strftime("%Y-%m-%d %H:%M", time.localtime(share["expires_at"])))
@@ -1585,7 +1707,7 @@ class Cloud:
         except OSError as e:
             raise ValueError("无法读取文件夹：%s" % e)
         for name in names:
-            if name in (TRASH, SHARES_FILE, BSHARES_FILE):
+            if name in (TRASH, SHARES_FILE, BSHARES_FILE, GUESTS_FILE):
                 continue
             if name.startswith(".hcpart-"):
                 continue
@@ -1610,7 +1732,7 @@ class Cloud:
             rel_base = os.path.relpath(base, self.root)
             rel_base = "" if rel_base == "." else rel_base.replace(os.sep, "/")
             for name in dirs + files:
-                if name in (TRASH, SHARES_FILE, BSHARES_FILE):
+                if name in (TRASH, SHARES_FILE, BSHARES_FILE, GUESTS_FILE):
                     continue
                 if kw in name.lower():
                     abs_p = os.path.join(base, name)
@@ -1918,6 +2040,104 @@ class Cloud:
             shares.pop(token, None)
             self._save_bshares(shares)
         return True
+
+    # ---------- 访客备份邀请（别人把自己的东西备份到我这里） ----------
+    def guests_path(self):
+        return os.path.join(self.root, GUESTS_FILE)
+
+    def _load_guests(self):
+        p = self.guests_path()
+        if not os.path.exists(p):
+            return {}
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _save_guests(self, items):
+        p = self.guests_path()
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(items, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, p)
+
+    def create_guest(self, label="", hours=0, password=""):
+        try:
+            hours = float(hours or 0)
+        except (TypeError, ValueError):
+            hours = 0
+        now = int(time.time())
+        token = uuid.uuid4().hex
+        rec = {"token": token, "label": (label or "访客手机")[:40],
+               "created_at": now,
+               "expires_at": (now + int(hours * 3600)) if hours > 0 else 0,
+               "uploads": 0, "bytes": 0}
+        password = (password or "").strip()
+        if password:
+            salt = secrets.token_hex(16)
+            rec["pass_salt"] = salt
+            rec["pass_hash"] = _hash_password(password, salt)
+        with self.shares_lock:
+            items = self._load_guests()
+            items[token] = rec
+            self._save_guests(items)
+        return rec
+
+    def list_guests(self):
+        with self.shares_lock:
+            items = self._load_guests()
+        now = time.time()
+        out = []
+        for token, rec in items.items():
+            item = {k: rec.get(k) for k in
+                    ("token", "label", "created_at", "expires_at", "uploads", "bytes")}
+            item["has_password"] = bool(rec.get("pass_hash"))
+            item["expired"] = bool(rec.get("expires_at") and rec["expires_at"] < now)
+            base = os.path.join(self.root, GUEST_DIR, token)
+            used = 0
+            if os.path.isdir(base):
+                for dp, _dn, fn in os.walk(base):
+                    for f in fn:
+                        if f == "manifest.json":
+                            continue
+                        try:
+                            used += os.path.getsize(os.path.join(dp, f))
+                        except OSError:
+                            pass
+            item["stored_bytes"] = used
+            out.append(item)
+        out.sort(key=lambda x: -int(x.get("created_at") or 0))
+        return out
+
+    def get_guest(self, token):
+        with self.shares_lock:
+            rec = self._load_guests().get(token)
+        if not rec:
+            return None
+        if rec.get("expires_at") and rec["expires_at"] < time.time():
+            return None
+        return rec
+
+    def delete_guest(self, token):
+        with self.shares_lock:
+            items = self._load_guests()
+            if token not in items:
+                return False
+            items.pop(token, None)
+            self._save_guests(items)
+        return True
+
+    def bump_guest(self, token, uploads=1, nbytes=0):
+        with self.shares_lock:
+            items = self._load_guests()
+            rec = items.get(token)
+            if not rec:
+                return
+            rec["uploads"] = int(rec.get("uploads") or 0) + int(uploads)
+            rec["bytes"] = int(rec.get("bytes") or 0) + int(nbytes or 0)
+            self._save_guests(items)
 
     def bump_backup_share(self, token, kind="views"):
         with self.bshares_lock:
@@ -2532,7 +2752,7 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 names = []
             for name in names:
-                if name in (TRASH, SHARES_FILE, BSHARES_FILE) or name.startswith(".hcpart-"):
+                if name in (TRASH, SHARES_FILE, BSHARES_FILE, GUESTS_FILE) or name.startswith(".hcpart-"):
                     continue
                 out.append(os.path.join(abs_path, name))
         return out
@@ -2824,6 +3044,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.handle_share(path, q)
             if path.startswith("/b/"):
                 return self.handle_backup_share(path, q)
+            if path.startswith("/u/"):
+                return self.handle_guest(path, q)
 
             # WebDAV：独立的 Basic 鉴权
             if self._is_webdav():
@@ -2925,6 +3147,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/backup":
                 self.require_admin()
                 return self.json({"ok": True, "backup": backup_status()})
+            if path == "/api/backup/guests":
+                self.require_admin()
+                return self.json({"ok": True, "guests": self.cloud.list_guests()})
             if path == "/api/backup/shares":
                 self.require_admin()
                 return self.json({"ok": True, "shares": self.cloud.list_backup_shares()})
@@ -3075,6 +3300,111 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     # ---------- 分享页面（公开，无需登录） ----------
+    # ---------- 访客备份（别人把文件备份到我这） ----------
+    def _guest_cookie_name(self, guest):
+        return "guest_" + guest["token"]
+
+    def _guest_unlocked(self, guest):
+        if not guest.get("pass_hash"):
+            return True
+        cookie = self.headers.get("Cookie", "") or ""
+        want = hashlib.sha256(("guest|" + guest["token"] + "|" + guest["pass_hash"]).encode()).hexdigest()
+        m = re.search(r"(?:^|;\s*)" + re.escape(self._guest_cookie_name(guest)) + r"=([0-9a-f]+)", cookie)
+        return bool(m and m.group(1) == want)
+
+    def guest_sessions(self, token):
+        base = os.path.join(getattr(self.cloud, "_root", ""), GUEST_DIR, token)
+        out = []
+        if os.path.isdir(base):
+            for sid in sorted(os.listdir(base), reverse=True):
+                if not re.match(r"^\d{8}_\d{6}$", sid):
+                    continue
+                mp = os.path.join(base, sid, "manifest.json")
+                files = []
+                started = 0
+                try:
+                    with open(mp, "r", encoding="utf-8") as f:
+                        m = json.load(f)
+                    files = m.get("files") or []
+                    started = int(m.get("started_at") or 0)
+                except Exception:
+                    pass
+                out.append({"session": sid, "started_at": started, "files": files,
+                            "bytes": sum(int(x.get("size") or 0) for x in files)})
+        return out
+
+    def handle_guest(self, path, q):
+        m = re.match(r"^/u/([0-9a-f]{32})(/backup|/list)?/?$", path)
+        if not m:
+            return self._send_html_page(share_error_html("页面不存在"), 404)
+        token, sub = m.group(1), m.group(2) or ""
+        guest = self.cloud.get_guest(token)
+        if not guest:
+            return self._send_html_page(share_error_html("邀请链接已过期或被取消"), 404)
+        if not self._guest_unlocked(guest):
+            return self._send_html_page(guest_landing_html(guest, False))
+        if sub == "/list":
+            return self.json({"ok": True, "sessions": self.guest_sessions(token)})
+        if sub == "/backup":
+            return self._send_html_page(guest_backup_html(guest))
+        return self._send_html_page(guest_landing_html(guest, True))
+
+    def handle_guest_upload(self, token, guest):
+        name = urllib.parse.unquote(self.headers.get("X-File-Name") or "")
+        name = safe_name(os.path.basename(name.replace("\\", "/")))
+        sid = (self.headers.get("X-Session") or "").strip()
+        if not re.match(r"^\d{8}_\d{6}$", sid):
+            sid = time.strftime("%Y%m%d_%H%M%S")
+        if not name:
+            raise ValueError("缺少文件名")
+        try:
+            total = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            total = 0
+        if total <= 0:
+            raise ValueError("空文件，未上传")
+        sdir = os.path.join(getattr(self.cloud, "_root", ""), GUEST_DIR, token, sid, "files")
+        os.makedirs(sdir, exist_ok=True)
+        dest = os.path.join(sdir, name)
+        base, ext = os.path.splitext(dest)
+        n = 1
+        while os.path.exists(dest):
+            dest = "%s(%d)%s" % (base, n, ext)
+            n += 1
+        tmp = dest + ".part"
+        got = 0
+        try:
+            with open(tmp, "wb") as f:
+                while got < total:
+                    chunk = self.rfile.read(min(CHUNK, total - got))
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    got += len(chunk)
+            if got != total:
+                raise ValueError("上传中断，请重试")
+            os.replace(tmp, dest)
+        except Exception:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
+        with _guest_lock:
+            mdir = os.path.join(getattr(self.cloud, "_root", ""), GUEST_DIR, token, sid)
+            mp = os.path.join(mdir, "manifest.json")
+            try:
+                with open(mp, "r", encoding="utf-8") as f:
+                    manifest = json.load(f)
+            except Exception:
+                manifest = {"session": sid, "started_at": int(time.time()), "files": []}
+            manifest["files"].append({"name": os.path.basename(dest), "size": got})
+            with open(mp + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(manifest, f, ensure_ascii=False, indent=1)
+            os.replace(mp + ".tmp", mp)
+        self.cloud.bump_guest(token, 1, got)
+        return self.ok(name=os.path.basename(dest), size=got, session=sid)
+
     # ---------- 备份分享页（公开，只读） ----------
     def _bshare_cookie_name(self, share):
         return "bshare_" + share["token"]
@@ -3283,6 +3613,43 @@ class Handler(BaseHTTPRequestHandler):
             path = parsed.path
             q = urllib.parse.parse_qs(parsed.query)
 
+            m = re.match(r"^/u/([0-9a-f]{32})/unlock/?$", path)
+            if m:
+                token = m.group(1)
+                guest = self.cloud.get_guest(token)
+                if not guest:
+                    return self.fail("邀请链接已过期或被取消", 404)
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length) if length else b""
+                form = urllib.parse.parse_qs(raw.decode("utf-8", "ignore"))
+                pwd = (form.get("password") or [""])[0]
+                try:
+                    ok = hmac.compare_digest(_hash_password(pwd, guest.get("pass_salt") or ""),
+                                             guest.get("pass_hash") or "")
+                except Exception:
+                    ok = False
+                if not ok:
+                    security_log("share_pw_fail", ip=self.client_address[0], path=self.path,
+                                 ua=self.headers.get("User-Agent") or "")
+                    return self.fail("提取码不对", 403)
+                value = hashlib.sha256(("guest|" + token + "|" + guest["pass_hash"]).encode()).hexdigest()
+                self.send_response(302)
+                self.send_header("Location", "/u/" + token)
+                self.send_header("Set-Cookie",
+                                 "%s=%s; Path=/; Max-Age=86400; HttpOnly; SameSite=Lax"
+                                 % (self._guest_cookie_name(guest), value) + self.cookie_secure())
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            m = re.match(r"^/u/([0-9a-f]{32})/upload/?$", path)
+            if m:
+                token = m.group(1)
+                guest = self.cloud.get_guest(token)
+                if not guest:
+                    return self.fail("邀请链接已过期或被取消", 404)
+                if not self._guest_unlocked(guest):
+                    return self.fail("需要提取码", 403)
+                return self.handle_guest_upload(token, guest)
             m = re.match(r"^/b/([0-9a-f]{32})/unlock/?$", path)
             if m:
                 token = m.group(1)
@@ -3563,6 +3930,19 @@ class Handler(BaseHTTPRequestHandler):
                 self.require_admin()
                 data = self.read_json()
                 return self.ok(photo=photo_backup_update(data, self.cloud))
+            if path == "/api/backup/guest":
+                self.require_admin()
+                data = self.read_json()
+                action = str(data.get("action") or "create")
+                if action == "delete":
+                    token = str(data.get("token") or "").strip()
+                    if not token:
+                        raise ValueError("缺少邀请 token")
+                    return self.ok(deleted=bool(self.cloud.delete_guest(token)))
+                rec = self.cloud.create_guest(str(data.get("label") or "").strip(),
+                                             data.get("hours") or 0,
+                                             str(data.get("password") or "").strip())
+                return self.ok(guest=rec)
             if path == "/api/backup/share":
                 self.require_admin()
                 data = self.read_json()

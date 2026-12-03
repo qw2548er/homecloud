@@ -23,6 +23,7 @@ const state = {
   photoData: null,
   backupData: null,
   backupTimer: null,
+  guestData: [],
   sysTab: localStorage.getItem('hc_systab') || 'overview',
   tasksTimer: null,
   tasksData: null,
@@ -683,6 +684,9 @@ async function refreshBackup() {
     state.backupData = null;
     toast(e.message, 'err');
   }
+  try {
+    state.guestData = (await api(API + '/backup/guests')).guests || [];
+  } catch (e) { state.guestData = state.guestData || []; }
   return state.backupData;
 }
 function startBackupPoll() {
@@ -772,6 +776,23 @@ function renderBackupView() {
       '<div class="sys-kv"><span>备份占用</span><b>' + fmtSize(b.total_bytes || 0) + ' · ' + snaps.length + ' 个快照</b></div>' +
       '<p class="sys-note">备份存在云盘「' + escapeHtml(b.backup_dir || '备份') + '」里，重复文件只存一份。照片视频默认来自 /sdcard/DCIM；下载目录很大，默认没开。</p>' +
     '</section>' +
+    '<section class="sys-card"><div class="sys-card-head">给别人备份<span class="pill off">邀请链接</span></div>' +
+      '<p class="sys-note">生成链接发给别人，他打开后能把手机里的照片/文件备份到你的云盘（存在「访客备份/」，他只能看到自己的上传，动不了你的文件）。</p>' +
+      '<div class="sys-actions" style="align-items:center">' +
+      '<input class="sys-input" id="guestLabel" placeholder="对方设备名，如 妈妈的手机" style="max-width:170px">' +
+      '<select class="sys-input" id="guestHours" style="max-width:110px">' +
+      [['1','1 天'],['7','7 天'],['30','30 天'],['0','永久']].map(([v,t]) => '<option value="'+v+'">'+t+'</option>').join('') + '</select>' +
+      '<input class="sys-input" id="guestPwd" placeholder="提取码（可不填）" style="max-width:150px">' +
+      '<button class="btn primary" id="guestCreate">生成邀请链接</button></div>' +
+      '<div id="guestList">' + ((state.guestData || []).map((g) => {
+        const exp = g.expires_at ? fmtTime(g.expires_at) : '永久有效';
+        return '<div class="bp-snap"><div class="bp-snap-main"><span class="bp-snap-date">' + escapeHtml(g.label || '访客手机') + '</span>' +
+          '<span class="bp-snap-sub">已备份 ' + (g.uploads || 0) + ' 个文件 · 共 ' + fmtSize(g.stored_bytes || 0) + ' · ' + escapeHtml(exp) +
+          (g.has_password ? ' · 有提取码' : '') + '</span></div>' +
+          '<button class="btn ghost sm" data-gcopy="' + escapeHtml(g.token) + '">复制链接</button>' +
+          '<button class="btn ghost danger sm" data-gdel="' + escapeHtml(g.token) + '">取消</button></div>';
+      }).join('') || '<p class="sys-note">还没有邀请链接。</p>') + '</div>' +
+    '</section>' +
     '<section class="sys-card"><div class="sys-card-head">备份内容<span class="pill off">可编辑</span></div>' +
       '<div id="bpSrcRows">' + srcRows + '</div>' +
       '<div class="sys-actions"><button class="btn ghost sm" id="bpAddSrc">+ 添加文件来源</button></div>' +
@@ -809,6 +830,22 @@ function renderBackupView() {
   if (openDir) openDir.onclick = () => actionBackupBrowse(null);
   const tog = $('bpToggle');
   if (tog) tog.onclick = () => backupAction(b.enabled ? 'disable' : 'enable');
+  const gCreate = $('guestCreate');
+  if (gCreate) gCreate.onclick = guestCreate;
+  p.querySelectorAll('[data-gcopy]').forEach((btn) => {
+    btn.onclick = () => copyGuestLink(btn.getAttribute('data-gcopy'));
+  });
+  p.querySelectorAll('[data-gdel]').forEach((btn) => {
+    btn.onclick = async () => {
+      try {
+        await api(API + '/backup/guest', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'delete', token: btn.getAttribute('data-gdel') }) });
+        toast('已取消这个邀请链接', 'ok');
+        await refreshBackup();
+        renderBackupView();
+      } catch (e) { toast(e.message, 'err'); }
+    };
+  });
   const addSrc = $('bpAddSrc');
   if (addSrc) addSrc.onclick = () => {
     if (!state.backupData) return;
@@ -983,6 +1020,33 @@ async function actionBackupRestore(sid) {
     const r = j.restore || {};
     toast('已恢复 ' + (r.restored || 0) + ' 个文件到 ' + (r.dest || dest), 'ok');
   } catch (e) { toast(e.message, 'err'); }
+}
+async function guestCreate() {
+  const label = ($('guestLabel') || {}).value || '';
+  const hours = Number(($('guestHours') || {}).value || 0);
+  const password = ($('guestPwd') || {}).value || '';
+  try {
+    const j = await api(API + '/backup/guest', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label, hours, password }),
+    });
+    toast('邀请链接已生成', 'ok');
+    await refreshBackup();
+    renderBackupView();
+    copyGuestLink(j.guest.token);
+  } catch (e) { toast(e.message, 'err'); }
+}
+async function copyGuestLink(token) {
+  const bases = await backupShareBases();
+  const base = bases.public || bases.lan;
+  const url = base + '/u/' + token;
+  const label = bases.public ? '邀请链接已复制（公网）' : '邀请链接已复制（局域网，需同一个 WiFi）';
+  try {
+    await navigator.clipboard.writeText(url);
+    toast(label, 'ok');
+  } catch (e) {
+    toast('复制失败，链接：' + url, 'err');
+  }
 }
 async function backupShareBases() {
   const out = { lan: location.origin, public: '' };
