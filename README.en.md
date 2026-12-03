@@ -78,14 +78,21 @@ docker compose up -d --build
 Then open `http://host-ip:8899`; data lives in `./storage`. Uncomment `HC_PASSWORD`
 in `docker-compose.yml` to add a password.
 
-## Photo backup (optional)
+## Phone backup (v2.0)
 
-```bash
-python3 tools/backup_photos.py --src /sdcard/DCIM/Camera --dest /sdcard/我的云盘/手机相册
-```
+Open “手机备份” in the sidebar:
 
-Copies new photos/videos into a cloud folder with SHA1 dedupe. Use `--dry-run` first.
-Schedule it with cron / Task Scheduler if you want automatic backups.
+- Sources (editable): photos/videos (default `/sdcard/DCIM`), documents/recordings/archives,
+  APK files, and exported contacts/SMS files (`.vcf/.xml/.csv`) — put them in Download/Documents
+- Storage: `备份/<device>/<snapshot>/` + `manifest.json`; identical content is stored once (SHA1),
+  the second run only copies new files
+- Manual “立即备份” plus scheduled backups every 15 minutes ~ 1 day, running in the background
+- Browse a snapshot, view details, restore it to the phone (`/sdcard/恢复_...`), delete snapshots
+- Keep all snapshots or only the latest 3 / 5 / 10; the old photo-backup config is migrated
+
+> Android does not allow reading the contacts/SMS database directly. Export `.vcf` / `.xml` / `.csv`
+> into Download or Documents and they are collected into `data/`. APK backup covers `.apk` files in
+> storage; extracting installed apps requires root.
 
 ## Auto start & public tunnel
 

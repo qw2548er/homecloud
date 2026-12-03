@@ -32,6 +32,7 @@
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M9 2.5h6l.9 1.8H21v2H3v-2h5.1L9 2.5ZM5 8h14l-.9 12a2 2 0 0 1-2 1.9H7.9a2 2 0 0 1-2-1.9L5 8Z"/></symbol>
     <symbol id="i-restore" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3.5 17.5 9H14v6h-4V9H6.5L12 3.5ZM5 17.5h14V20H5v-2.5Z"/></symbol>
+    <symbol id="i-backup" viewBox="0 0 24 24"><path d="M7 19a5.5 5.5 0 0 1-.6-10.96A6.5 6.5 0 0 1 19 10.7 4.15 4.15 0 0 1 18.6 19H14.5v-4.1h2.3L12 10.4l-4.8 4.5h2.3V19H7Z"/></symbol>
     <symbol id="i-more" viewBox="0 0 24 24"><path d="M5.5 10.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Zm6.5 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Zm6.5 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Z"/></symbol>
     <symbol id="i-back" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 5 8 12l6.5 7"/></symbol>
     <symbol id="i-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 5 16 12l-6.5 7"/></symbol>
@@ -78,6 +79,7 @@
       <button class="nav-item" data-view="video"><svg><use href="#i-video"/></svg><span>视频</span></button>
       <button class="nav-item" data-view="doc"><svg><use href="#i-doc"/></svg><span>文档</span></button>
       <div class="nav-title">其他</div>
+      <button class="nav-item" data-view="backup"><svg><use href="#i-backup"/></svg><span>手机备份</span></button>
       <button class="nav-item" data-view="shares"><svg><use href="#i-share"/></svg><span>我的分享</span></button>
       <button class="nav-item" data-view="offline"><svg><use href="#i-download"/></svg><span>离线下载</span></button>
       <button class="nav-item" data-view="trash"><svg><use href="#i-trash"/></svg><span>回收站</span></button>
@@ -150,6 +152,7 @@
         <div class="empty-sub" id="emptySub">把文件拖进来，或者点右上角「上传」</div>
       </div>
       <div class="sys-page" id="sysPage" hidden></div>
+      <div class="backup-page" id="backupPage" hidden></div>
       <div class="task-page" id="taskPage" hidden></div>
     </section>
 

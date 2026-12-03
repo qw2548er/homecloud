@@ -41,10 +41,17 @@ from tasks import TaskCenter
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(APP_DIR, "static")
+
+# 手机备份引擎（tools/backup.py，纯标准库，可独立测试）
+sys.path.insert(0, os.path.join(APP_DIR, "tools"))
+try:
+    import backup as backup_engine
+except Exception:  # pragma: no cover - 引擎缺失时备份功能降级
+    backup_engine = None
 TRASH = ".trash"
 SHARES_FILE = ".shares.json"
 CHUNK = 1 << 20
-VERSION = "1.9.17"
+VERSION = "2.0.0"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -979,6 +986,249 @@ def photo_backup_update(data, cloud):
         save_settings(settings)
         threading.Thread(target=photo_backup_run, args=(cloud,), daemon=True).start()
         return photo_backup_status()
+    raise ValueError("action 不合法")
+
+
+# ---------------- 手机备份（v2.0） ----------------
+def backup_default_device():
+    for key in ("HC_DEVICE_NAME", "DEVICE_NAME"):
+        value = os.environ.get(key)
+        if value:
+            return str(value)[:40]
+    try:
+        host = open("/proc/sys/kernel/hostname", "r", encoding="utf-8").read().strip()
+        if host and host.lower() not in ("localhost", "android", "buildhost", "localhost.localdomain"):
+            return host[:40]
+    except Exception:
+        pass
+    return "我的手机"
+
+
+def backup_defaults():
+    return {
+        "enabled": False,
+        "device": backup_default_device(),
+        "interval_minutes": 720,
+        "keep_snapshots": 0,
+        "exclude": "Screenshots,.thumbnails,.trashed,.nomedia",
+        "last_run": 0, "last_result": "", "running": False, "history": [],
+        "sources": [
+            {"id": "photos", "label": "照片 / 视频", "paths": "/sdcard/DCIM",
+             "types": ["image", "video"], "max_depth": 0, "enabled": True},
+            {"id": "docs", "label": "文档 / 录音 / 压缩包", "paths": "/sdcard/Documents;/sdcard/Music",
+             "types": ["file"], "max_depth": 4, "enabled": True},
+            {"id": "apk", "label": "安装包（APK）", "paths": "/sdcard/Download;/sdcard/Documents",
+             "types": ["apk"], "max_depth": 2, "enabled": True},
+        ],
+        "data_sources": [
+            {"id": "data", "label": "联系人 / 短信导出文件",
+             "paths": "/sdcard/Download;/sdcard/Documents;/sdcard/我的文件",
+             "types": ["data"], "max_depth": 2, "enabled": True},
+        ],
+    }
+
+
+def _sanitize_backup_sources(raw, fallback):
+    out = []
+    if isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            sid = str(item.get("id") or "").strip()[:40]
+            if not sid:
+                continue
+            types_raw = item.get("types") or []
+            if isinstance(types_raw, str):
+                types_raw = types_raw.split(",")
+            types = []
+            if isinstance(types_raw, list):
+                for t in types_raw:
+                    t = str(t).strip().lower()
+                    if t in ("image", "video", "file", "apk", "data") and t not in types:
+                        types.append(t)
+            if not types:
+                types = ["image", "video"]
+            try:
+                depth = max(0, int(item.get("max_depth") or 0))
+            except (TypeError, ValueError):
+                depth = 0
+            out.append({
+                "id": sid,
+                "label": str(item.get("label") or sid)[:60],
+                "paths": str(item.get("paths") or "").strip()[:600],
+                "types": types,
+                "max_depth": depth,
+                "enabled": bool(item.get("enabled", True)),
+            })
+    return out if out else fallback
+
+
+def backup_settings():
+    settings = load_settings()
+    cfg = settings.get("backup")
+    defaults = backup_defaults()
+    if not isinstance(cfg, dict):
+        # 旧版「相册自动备份」配置自动迁移成新备份来源
+        photo = settings.get("photo") or {}
+        cfg = dict(defaults)
+        if isinstance(photo, dict) and photo:
+            try:
+                cfg["enabled"] = bool(photo.get("enabled"))
+                cfg["interval_minutes"] = max(5, int(photo.get("interval_minutes") or 720))
+                photo_src = str(photo.get("src") or "").strip()
+                if photo_src:
+                    types = [t for t in (photo.get("types") or ["image", "video"])
+                             if t in ("image", "video", "file")] or ["image", "video"]
+                    cfg["sources"] = ([{"id": "photos", "label": "照片 / 视频", "paths": photo_src,
+                                        "types": types, "max_depth": 0, "enabled": True}]
+                                      + [s for s in defaults["sources"] if s.get("id") != "photos"])
+                exclude = str(photo.get("exclude") or "").strip()
+                if exclude:
+                    cfg["exclude"] = exclude
+            except Exception:
+                pass
+        settings["backup"] = cfg
+        save_settings(settings)
+    else:
+        merged = dict(defaults)
+        merged.update(cfg)
+        merged["sources"] = _sanitize_backup_sources(cfg.get("sources"), defaults["sources"])
+        merged["data_sources"] = _sanitize_backup_sources(cfg.get("data_sources"), defaults["data_sources"])
+        cfg = merged
+    return settings, cfg
+
+
+def backup_status():
+    settings, cfg = backup_settings()
+    snapshots = []
+    if backup_engine is not None:
+        try:
+            root = settings.get("root") or ""
+            if root and os.path.isdir(root):
+                snapshots = backup_engine.list_snapshots(root, cfg.get("device") or "我的手机")
+        except Exception:
+            snapshots = []
+    total = sum(int(s.get("stored_bytes") or 0) for s in snapshots)
+    return {
+        "enabled": bool(cfg.get("enabled")),
+        "device": cfg.get("device") or "我的手机",
+        "interval_minutes": int(cfg.get("interval_minutes") or 720),
+        "keep_snapshots": int(cfg.get("keep_snapshots") or 0),
+        "exclude": cfg.get("exclude") or "",
+        "sources": cfg.get("sources"),
+        "data_sources": cfg.get("data_sources"),
+        "last_run": int(cfg.get("last_run") or 0),
+        "last_result": cfg.get("last_result") or "",
+        "running": bool(cfg.get("running")),
+        "history": cfg.get("history") if isinstance(cfg.get("history"), list) else [],
+        "snapshots": snapshots,
+        "total_bytes": total,
+        "backup_dir": "备份/" + str(cfg.get("device") or "我的手机"),
+    }
+
+
+_backup_state = {"running": False}
+_backup_lock = threading.Lock()
+
+
+def backup_run_async(cloud):
+    if _backup_state["running"]:
+        return {"started": False, "error": "备份正在进行中"}
+    threading.Thread(target=_backup_run_worker, args=(cloud,), daemon=True).start()
+    return {"started": True}
+
+
+def _backup_run_worker(cloud):
+    with _backup_lock:
+        _backup_state["running"] = True
+        settings, cfg = backup_settings()
+        cfg["running"] = True
+        settings["backup"] = cfg
+        save_settings(settings)
+        try:
+            if backup_engine is None:
+                raise RuntimeError("备份引擎缺失（tools/backup.py）")
+            result = backup_engine.run_backup(
+                cloud._root, cfg.get("device") or "我的手机",
+                cfg.get("sources") or [], cfg.get("data_sources") or [],
+                cfg.get("exclude") or "", int(cfg.get("keep_snapshots") or 0))
+            text = "完成：%d 个文件（新增 %d，秒传 %d），新增 %.1f MB，数据文件 %d 个" % (
+                result.get("files", 0), result.get("copied", 0), result.get("linked", 0),
+                (result.get("bytes") or 0) / 1048576.0, result.get("data", 0))
+        except Exception as e:
+            result = {"ok": False, "error": str(e)[:300]}
+            text = "失败：" + str(e)[:240]
+        settings, cfg = backup_settings()
+        cfg["running"] = False
+        cfg["last_run"] = int(time.time())
+        cfg["last_result"] = text[:300]
+        history = cfg.get("history") if isinstance(cfg.get("history"), list) else []
+        history.append({"at": cfg["last_run"], "result": text[:300],
+                        "snapshot": (result or {}).get("snapshot") or ""})
+        cfg["history"] = history[-30:]
+        settings["backup"] = cfg
+        save_settings(settings)
+        _backup_state["running"] = False
+        return result
+
+
+def backup_loop(cloud):
+    while True:
+        try:
+            _settings, cfg = backup_settings()
+            interval = max(5, int(cfg.get("interval_minutes") or 720)) * 60
+            if (cfg.get("enabled") and not cfg.get("running")
+                    and int(time.time()) - int(cfg.get("last_run") or 0) >= interval):
+                backup_run_async(cloud)
+        except Exception:
+            pass
+        time.sleep(30)
+
+
+def backup_update(data, cloud):
+    action = str(data.get("action") or "save")
+    settings, cfg = backup_settings()
+    if action in ("save", "enable", "disable"):
+        if "device" in data:
+            cfg["device"] = str(data.get("device") or "我的手机").strip()[:40] or "我的手机"
+        if "sources" in data:
+            cfg["sources"] = _sanitize_backup_sources(data.get("sources"), cfg.get("sources") or [])
+        if "data_sources" in data:
+            cfg["data_sources"] = _sanitize_backup_sources(data.get("data_sources"), cfg.get("data_sources") or [])
+        if "interval_minutes" in data:
+            try:
+                cfg["interval_minutes"] = max(5, int(data.get("interval_minutes")))
+            except (TypeError, ValueError):
+                pass
+        if "keep_snapshots" in data:
+            try:
+                cfg["keep_snapshots"] = max(0, int(data.get("keep_snapshots")))
+            except (TypeError, ValueError):
+                pass
+        if "exclude" in data:
+            cfg["exclude"] = str(data.get("exclude") or "").strip()[:300]
+        if action == "enable":
+            cfg["enabled"] = True
+        elif action == "disable":
+            cfg["enabled"] = False
+        settings["backup"] = cfg
+        save_settings(settings)
+        return backup_status()
+    if action == "run":
+        settings["backup"] = cfg
+        save_settings(settings)
+        started = backup_run_async(cloud)
+        out = backup_status()
+        out["started"] = bool(started.get("started"))
+        out["error"] = started.get("error") or ""
+        return out
+    if action == "delete":
+        sid = str(data.get("snapshot") or "").strip()
+        if not sid:
+            raise ValueError("缺少快照 id")
+        if backup_engine is not None:
+            backup_engine.delete_snapshot(cloud._root, cfg.get("device") or "我的手机", sid)
+        return backup_status()
     raise ValueError("action 不合法")
 
 
@@ -2486,6 +2736,20 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/photo":
                 self.require_admin()
                 return self.json({"ok": True, "photo": photo_backup_status()})
+            if path == "/api/backup":
+                self.require_admin()
+                return self.json({"ok": True, "backup": backup_status()})
+            if path == "/api/backup/snapshot":
+                self.require_admin()
+                sid = (q.get("id") or [""])[0]
+                if not sid:
+                    raise ValueError("缺少快照 id")
+                settings, cfg = backup_settings()
+                if backup_engine is None:
+                    raise ValueError("备份引擎缺失")
+                manifest = backup_engine.load_manifest(settings.get("root") or "",
+                                                       cfg.get("device") or "我的手机", sid)
+                return self.json({"ok": True, "manifest": manifest})
             if path == "/api/system":
                 self.require_admin()
                 return self.json({"ok": True, "system": system_status(self.server)})
@@ -2977,6 +3241,29 @@ class Handler(BaseHTTPRequestHandler):
                 self.require_admin()
                 data = self.read_json()
                 return self.ok(photo=photo_backup_update(data, self.cloud))
+            if path == "/api/backup/settings":
+                self.require_admin()
+                data = self.read_json()
+                return self.ok(backup=backup_update(data, self.cloud))
+            if path == "/api/backup/restore":
+                self.require_admin()
+                data = self.read_json()
+                sid = str(data.get("snapshot") or "").strip()
+                if not sid:
+                    raise ValueError("缺少快照 id")
+                dest = str(data.get("dest") or "").strip()
+                if not dest:
+                    dest = "/sdcard/恢复_" + time.strftime("%Y%m%d_%H%M%S")
+                if not os.path.isabs(dest):
+                    dest = "/sdcard/" + dest
+                if not (dest.startswith("/sdcard/") or dest.startswith("/storage/")):
+                    raise ValueError("恢复目录必须在 /sdcard 或 /storage 下")
+                if backup_engine is None:
+                    raise ValueError("备份引擎缺失")
+                settings, cfg = backup_settings()
+                result = backup_engine.restore_snapshot(settings.get("root") or "",
+                                                         cfg.get("device") or "我的手机", sid, dest)
+                return self.ok(restore=result)
             if path in ("/api/mkdir", "/api/rename", "/api/delete",
                         "/api/trash/restore", "/api/trash/purge", "/api/trash/empty"):
                 self.require_write()
@@ -3160,7 +3447,7 @@ def main():
     httpd.started_at = time.time()
     httpd.tunnel = TunnelManager(args.port)
     httpd.tasks = TaskCenter(cloud)
-    threading.Thread(target=photo_backup_loop, args=(cloud,), daemon=True).start()
+    threading.Thread(target=backup_loop, args=(cloud,), daemon=True).start()
     try:
         settings = load_settings()
         settings["root"] = cloud.root

@@ -375,6 +375,11 @@ def main():
     jreq("/api/auth/password", {"action": "remove"}, headers={"X-HC-Local": token})
     check("security cleanup", req("/api/list?path=")[0] == 200)
 
+    # 手机备份接口（引擎行为由 tests/backup_test.py 覆盖）
+    bk = jreq("/api/backup").get("backup", {})
+    check("backup status", bool(bk.get("device")) and isinstance(bk.get("sources"), list))
+    check("backup snapshots", isinstance(bk.get("snapshots"), list))
+
     print("\n全部通过（%d 项）" % ok_count)
 
 

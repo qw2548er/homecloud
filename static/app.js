@@ -21,6 +21,8 @@ const state = {
   me: null,
   usersData: null,
   photoData: null,
+  backupData: null,
+  backupTimer: null,
   sysTab: localStorage.getItem('hc_systab') || 'overview',
   tasksTimer: null,
   tasksData: null,
@@ -244,7 +246,7 @@ async function enterApp() {
   try {
     const h = decodeURIComponent(location.hash.replace(/^#\/?/, ''));
     if (h) {
-      if (['system', 'shares', 'trash', 'offline', 'image', 'video', 'doc'].includes(h)) state.view = h;
+      if (['system', 'shares', 'trash', 'offline', 'image', 'video', 'doc', 'backup'].includes(h)) state.view = h;
       else state.path = h;
     }
   } catch (e) {}
@@ -276,6 +278,10 @@ async function load() {
       await refreshSystem();
       const u = await api(API + '/usage');
       state.usage = u.usage;
+      state.entries = [];
+      j = {};
+    } else if (state.view === 'backup') {
+      await refreshBackup();
       state.entries = [];
       j = {};
     } else if (state.view === 'shares') {
@@ -325,8 +331,11 @@ function render() {
   $('content').classList.toggle('hide-chk', !showChk);
   const isSys = state.view === 'system';
   const isTasks = state.view === 'offline';
+  const isBackup = state.view === 'backup';
   $('sysPage').hidden = !isSys;
   $('taskPage').hidden = !isTasks;
+  const bpPage = $('backupPage');
+  if (bpPage) bpPage.hidden = !isBackup;
   if (isSys) {
     $('fileList').hidden = true;
     $('tableHead').hidden = true;
@@ -334,17 +343,29 @@ function render() {
     renderSystemView();
     startSysPoll();
     stopTasksPoll();
+    stopBackupPoll();
+  } else if (isBackup) {
+    $('fileList').hidden = true;
+    $('tableHead').hidden = true;
+    $('empty').hidden = true;
+    stopSysPoll();
+    stopTasksPoll();
+    if (!state.backupData) refreshBackup();
+    renderBackupView();
+    startBackupPoll();
   } else if (isTasks) {
     $('fileList').hidden = true;
     $('tableHead').hidden = true;
     $('empty').hidden = true;
     stopSysPoll();
+    stopBackupPoll();
     renderTaskView();
     startTasksPoll();
   } else {
     $('fileList').hidden = false;
     stopSysPoll();
     stopTasksPoll();
+    stopBackupPoll();
     if (state.view === 'shares') renderShares(); else renderList();
     syncRowSelection();
   }
@@ -356,7 +377,7 @@ function render() {
 function renderNav() {
   document.querySelectorAll('.nav-item').forEach((b) => {
     const view = b.getAttribute('data-view');
-    if (view === 'system' && state.me && !state.me.admin) {
+    if ((view === 'system' || view === 'backup') && state.me && !state.me.admin) {
       b.hidden = true;
       return;
     }
@@ -378,6 +399,8 @@ function renderCrumbs() {
     html = '<span class="crumb current"><svg style="width:15px;height:15px;margin-right:5px"><use href="#i-share"/></svg>我的分享</span>';
   } else if (state.view === 'system') {
     html = '<span class="crumb current"><svg style="width:15px;height:15px;margin-right:5px"><use href="#i-gear"/></svg>系统设置</span>';
+  } else if (state.view === 'backup') {
+    html = '<span class="crumb current"><svg style="width:15px;height:15px;margin-right:5px"><use href="#i-backup"/></svg>手机备份</span>';
   } else if (state.view === 'offline') {
     html = '<span class="crumb current"><svg style="width:15px;height:15px;margin-right:5px"><use href="#i-download"/></svg>离线下载</span>';
   } else if (state.view !== 'all') {
@@ -649,12 +672,286 @@ async function extractItem(item) {
   } catch (e) { toast(e.message, 'err'); }
 }
 
+/* ---------------- 手机备份 ---------------- */
+const BACKUP_TYPE_NAMES = { image: '图片', video: '视频', file: '文件', apk: 'APK', data: '数据' };
+async function refreshBackup() {
+  try {
+    state.backupData = (await api(API + '/backup')).backup;
+  } catch (e) {
+    state.backupData = null;
+    toast(e.message, 'err');
+  }
+  return state.backupData;
+}
+function startBackupPoll() {
+  if (state.backupTimer) return;
+  state.backupTimer = setInterval(async () => {
+    if (state.view !== 'backup') return;
+    try { await refreshBackup(); renderBackupView(); } catch (e) { /* 下一轮再试 */ }
+  }, 4000);
+}
+function stopBackupPoll() {
+  if (state.backupTimer) { clearInterval(state.backupTimer); state.backupTimer = null; }
+}
+function openView(view) {
+  state.view = view;
+  state.path = '';
+  state.search = '';
+  state.deleteMode = false;
+  const si = $('searchInput');
+  if (si) si.value = '';
+  state.selected.clear();
+  try { history.replaceState(null, '', '/#/' + view); } catch (e) {}
+  load();
+}
+function fmtSnapId(id) {
+  const m = /^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})/.exec(String(id || ''));
+  return m ? (m[1] + '-' + m[2] + '-' + m[3] + ' ' + m[4] + ':' + m[5]) : String(id || '');
+}
+function backupSourceRow(s, i, isData) {
+  const types = (s.types || []).map((t) => BACKUP_TYPE_NAMES[t] || t).join(' / ');
+  return '<div class="bp-src">' +
+    '<label><input type="checkbox" class="bp-src-on"' + (s.enabled ? ' checked' : '') + '> ' + escapeHtml(s.label || s.id) + '</label>' +
+    '<input class="sys-input bp-src-path" value="' + escapeHtml(s.paths || '') + '" placeholder="' + (isData ? '导出文件所在目录，多个用 ; 分隔' : '来源目录，多个用 ; 分隔') + '">' +
+    '<select class="sys-input bp-src-depth">' + [0, 1, 2, 3, 4].map((d) =>
+      '<option value="' + d + '"' + (Number(s.max_depth) === d ? ' selected' : '') + '>' + (d ? ('深度 ' + d) : '不限深度') + '</option>').join('') + '</select>' +
+    '<span class="bp-src-types">' + escapeHtml(types) + '</span>' +
+    '<button class="btn ghost danger sm" data-del-src="' + (isData ? 'data' : 'file') + '" data-idx="' + i + '">移除</button>' +
+    '</div>';
+}
+function renderBackupView() {
+  const p = $('backupPage');
+  if (!p) return;
+  const b = state.backupData;
+  if (!b) { p.innerHTML = '<div class="sys-loading">正在读取备份状态…</div>'; return; }
+  const pillCls = b.running ? 'err' : (b.enabled ? 'ok' : 'off');
+  const pillTxt = b.running ? '备份中…' : (b.enabled ? '自动备份已开' : '自动备份未开');
+  const lastText = b.last_run ? fmtTime(b.last_run) : '还没备份过';
+  const srcRows = (b.sources || []).map((s, i) => backupSourceRow(s, i, false)).join('');
+  const dataRows = (b.data_sources || []).map((s, i) => backupSourceRow(s, i, true)).join('');
+  const snaps = b.snapshots || [];
+  const snapRows = snaps.length ? snaps.map((s) => {
+    const sub = s.files + ' 个文件 · 新增 ' + s.copied + ' · 共 ' + fmtSize(s.stored_bytes || s.bytes)
+      + (s.data ? (' · 数据 ' + s.data + ' 个') : '');
+    return '<div class="bp-snap">' +
+      '<div class="bp-snap-main"><span class="bp-snap-date">' + escapeHtml(fmtSnapId(s.id)) + '</span>' +
+      '<span class="bp-snap-sub">' + escapeHtml(sub) + '</span></div>' +
+      '<button class="btn ghost sm" data-bact="browse" data-snap="' + escapeHtml(s.id) + '">浏览</button>' +
+      '<button class="btn ghost sm" data-bact="detail" data-snap="' + escapeHtml(s.id) + '">详情</button>' +
+      '<button class="btn ghost sm" data-bact="restore" data-snap="' + escapeHtml(s.id) + '">恢复</button>' +
+      '<button class="btn ghost danger sm" data-bact="delete" data-snap="' + escapeHtml(s.id) + '">删除</button></div>';
+  }).join('') : '<p class="sys-note">还没有备份记录，点上面的「立即备份」试一次。</p>';
+  const hist = (b.history || []).slice(-5).reverse().map((h) =>
+    '<div class="bp-hist">' + escapeHtml(fmtTime(h.at)) + ' · ' + escapeHtml(h.result || '') + '</div>').join('');
+  p.innerHTML =
+    '<section class="sys-card"><div class="sys-card-head">手机备份<span class="pill ' + pillCls + '">' + pillTxt + '</span></div>' +
+      '<div class="sys-actions" style="align-items:center">' +
+      '<input class="sys-input" id="bpDevice" placeholder="设备名（备份目录名）" value="' + escapeHtml(b.device || '') + '" style="max-width:200px">' +
+      '<button class="btn primary" id="bpRun"' + (b.running ? ' disabled' : '') + '>立即备份</button>' +
+      '<button class="btn" id="bpSave">保存设置</button>' +
+      '<button class="btn" id="bpOpenDir">打开备份文件夹</button>' +
+      '</div>' +
+      '<div class="sys-kv"><span>设备名</span><b>' + escapeHtml(b.device || '') + '</b></div>' +
+      '<div class="sys-kv"><span>上次备份</span><b>' + escapeHtml(lastText) + '</b></div>' +
+      '<div class="sys-kv"><span>上次结果</span><span>' + escapeHtml(b.last_result || '还没跑过') + '</span></div>' +
+      '<div class="sys-kv"><span>备份占用</span><b>' + fmtSize(b.total_bytes || 0) + ' · ' + snaps.length + ' 个快照</b></div>' +
+      '<p class="sys-note">备份存在云盘「' + escapeHtml(b.backup_dir || '备份') + '」里，重复文件只存一份。照片视频默认来自 /sdcard/DCIM；下载目录很大，默认没开。</p>' +
+    '</section>' +
+    '<section class="sys-card"><div class="sys-card-head">备份内容<span class="pill off">可编辑</span></div>' +
+      '<div id="bpSrcRows">' + srcRows + '</div>' +
+      '<div class="sys-actions"><button class="btn ghost sm" id="bpAddSrc">+ 添加文件来源</button></div>' +
+      '<div class="sys-subtitle">导出数据（联系人 / 短信 .vcf、.xml、.csv 等）</div>' +
+      '<div id="bpDataRows">' + dataRows + '</div>' +
+      '<div class="sys-actions"><button class="btn ghost sm" id="bpAddData">+ 添加数据来源</button></div>' +
+      '<p class="sys-note">手机系统不允许直接读联系人数据库。用「联系人」App 导出 .vcf（短信可导出 .xml/.csv），放到 Download 或 Documents，这里勾选后会自动收进备份的 data/ 里。</p>' +
+      '<div class="sys-actions" style="align-items:center;margin-top:8px">' +
+      '<input class="sys-input" id="bpExclude" placeholder="排除关键词，如 Screenshots,.tmp" value="' + escapeHtml(b.exclude || '') + '" style="flex:1">' +
+      '<select class="sys-input" id="bpKeep" style="max-width:170px">' +
+      [0, 3, 5, 10].map((n) => '<option value="' + n + '"' + (Number(b.keep_snapshots) === n ? ' selected' : '') + '>'
+        + (n ? ('保留最近 ' + n + ' 份') : '保留全部快照') + '</option>').join('') +
+      '</select></div>' +
+    '</section>' +
+    '<section class="sys-card"><div class="sys-card-head">自动备份<span class="pill ' + (b.enabled ? 'ok' : 'off') + '">'
+      + (b.enabled ? '已开启' : '未开启') + '</span></div>' +
+      '<div class="sys-actions" style="align-items:center">' +
+      '<select class="sys-input" id="bpInterval" style="max-width:140px">' +
+      [15, 30, 60, 180, 360, 720, 1440].map((m) => '<option value="' + m + '"'
+        + (Number(b.interval_minutes) === m ? ' selected' : '') + '>' + (m >= 1440 ? (m / 1440) + ' 天' : m + ' 分钟') + '</option>').join('') +
+      '</select>' +
+      '<button class="btn ' + (b.enabled ? '' : 'primary') + '" id="bpToggle">' + (b.enabled ? '关闭自动备份' : '开启自动备份') + '</button>' +
+      '</div>' +
+      '<p class="sys-note">开启后按间隔自动备份，备份在后台进行，可以关掉网页；手机重启后需要云盘服务在运行。</p></section>' +
+    '<section class="sys-card"><div class="sys-card-head">备份记录<span class="pill off">' + snaps.length + ' 份</span></div>' +
+      snapRows +
+      (hist ? ('<div class="sys-subtitle" style="margin-top:10px">最近记录</div>' + hist) : '') +
+    '</section>';
+
+  const runBtn = $('bpRun');
+  if (runBtn) runBtn.onclick = () => backupAction('run');
+  const saveBtn = $('bpSave');
+  if (saveBtn) saveBtn.onclick = backupSaveSettings;
+  const openDir = $('bpOpenDir');
+  if (openDir) openDir.onclick = () => actionBackupBrowse(null);
+  const tog = $('bpToggle');
+  if (tog) tog.onclick = () => backupAction(b.enabled ? 'disable' : 'enable');
+  const addSrc = $('bpAddSrc');
+  if (addSrc) addSrc.onclick = () => {
+    if (!state.backupData) return;
+    (state.backupData.sources = state.backupData.sources || []).push({ id: 'src' + Date.now(), label: '新来源', paths: '/sdcard/', types: ['image', 'video'], max_depth: 0, enabled: true });
+    renderBackupView();
+  };
+  const addData = $('bpAddData');
+  if (addData) addData.onclick = () => {
+    if (!state.backupData) return;
+    (state.backupData.data_sources = state.backupData.data_sources || []).push({ id: 'data' + Date.now(), label: '新数据来源', paths: '/sdcard/', types: ['data'], max_depth: 2, enabled: true });
+    renderBackupView();
+  };
+  p.querySelectorAll('[data-bact]').forEach((btn) => {
+    btn.onclick = () => {
+      const act = btn.getAttribute('data-bact');
+      const sid = btn.getAttribute('data-snap');
+      if (act === 'browse') actionBackupBrowse(sid);
+      else if (act === 'detail') actionBackupDetail(sid);
+      else if (act === 'restore') actionBackupRestore(sid);
+      else if (act === 'delete') actionBackupDelete(sid);
+    };
+  });
+  p.querySelectorAll('[data-del-src]').forEach((btn) => {
+    btn.onclick = () => {
+      const isData = btn.getAttribute('data-del-src') === 'data';
+      const idx = Number(btn.getAttribute('data-idx'));
+      const list = isData ? state.backupData.data_sources : state.backupData.sources;
+      if (list && idx >= 0 && idx < list.length) { list.splice(idx, 1); renderBackupView(); }
+    };
+  });
+}
+async function backupAction(action) {
+  try {
+    const j = await api(API + '/backup/settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action }),
+    });
+    state.backupData = j.backup;
+    if (action === 'run') {
+      toast(state.backupData.started ? '已开始备份，稍等一会…' : (state.backupData.error || '备份正在进行中'), state.backupData.started ? 'ok' : 'err');
+    } else {
+      toast(action === 'enable' ? '已开启自动备份' : '已关闭自动备份', 'ok');
+    }
+    renderBackupView();
+  } catch (e) { toast(e.message, 'err'); }
+}
+async function backupSaveSettings() {
+  const b = state.backupData;
+  const p = $('backupPage');
+  if (!b || !p) return;
+  const collect = (containerId, arr) => {
+    const out = [];
+    p.querySelectorAll('#' + containerId + ' .bp-src').forEach((row, i) => {
+      const base = arr[i] || {};
+      out.push({
+        id: base.id || ('src' + i),
+        label: base.label || ('来源 ' + (i + 1)),
+        types: base.types || ['image', 'video'],
+        enabled: row.querySelector('.bp-src-on').checked,
+        paths: row.querySelector('.bp-src-path').value.trim(),
+        max_depth: Number(row.querySelector('.bp-src-depth').value || 0),
+      });
+    });
+    return out;
+  };
+  try {
+    const fields = {
+      action: 'save',
+      device: ($('bpDevice') || {}).value ? $('bpDevice').value.trim() : (b.device || ''),
+      sources: collect('bpSrcRows', b.sources || []),
+      data_sources: collect('bpDataRows', b.data_sources || []),
+      exclude: ($('bpExclude') || {}).value ? $('bpExclude').value.trim() : (b.exclude || ''),
+      keep_snapshots: Number(($('bpKeep') || {}).value || 0),
+      interval_minutes: Number(($('bpInterval') || {}).value || b.interval_minutes || 720),
+    };
+    state.backupData = (await api(API + '/backup/settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(fields),
+    })).backup;
+    renderBackupView();
+    toast('备份设置已保存', 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+}
+function actionBackupBrowse(sid) {
+  const b = state.backupData || {};
+  const base = sid ? ((b.backup_dir || ('备份/' + (b.device || '我的手机'))) + '/' + sid) : (b.backup_dir || ('备份/' + (b.device || '我的手机')));
+  state.view = 'all';
+  state.path = sid ? (base + '/files') : base;
+  state.search = '';
+  try { history.replaceState(null, '', '/#/' + encodeURIComponent(state.path)); } catch (e) {}
+  load();
+}
+async function actionBackupDetail(sid) {
+  try {
+    const m = (await api(API + '/backup/snapshot?id=' + encodeURIComponent(sid))).manifest;
+    const stats = m.stats || {};
+    const rows = (m.files || []).slice(0, 12).map((f) =>
+      '<div class="share-result"><span>' + escapeHtml(String(f.rel || '').replace(/^files\//, '')) + '</span><b>' + fmtSize(f.size) + '</b></div>').join('');
+    const more = (m.files || []).length > 12 ? ('<p class="sys-note">…共 ' + m.files.length + ' 个文件</p>') : '';
+    const d = $('dialog');
+    d.innerHTML =
+      '<h3>备份详情</h3>' +
+      '<p>' + escapeHtml(fmtSnapId(m.snapshot)) + ' · 设备「' + escapeHtml(m.device || '') + '」</p>' +
+      '<div class="sys-kv"><span>文件</span><b>' + (stats.files || 0) + ' 个 · 新增 ' + (stats.copied || 0) + ' · 共 ' + fmtSize(stats.bytes || 0) + '</b></div>' +
+      (stats.data ? ('<div class="sys-kv"><span>数据文件</span><b>' + stats.data + ' 个</b></div>') : '') +
+      rows + more +
+      '<div class="dialog-actions"><button class="btn primary" id="dlgClose">关闭</button></div>';
+    $('overlay').hidden = false;
+    $('dlgClose').onclick = closeDialog;
+  } catch (e) { toast(e.message, 'err'); }
+}
+async function actionBackupRestore(sid) {
+  const now = new Date();
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const def = '/sdcard/恢复_' + now.getFullYear() + pad2(now.getMonth() + 1) + pad2(now.getDate())
+    + '_' + pad2(now.getHours()) + pad2(now.getMinutes());
+  const dest = await dialogInput({
+    title: '恢复到手机',
+    message: '会把这次备份里的文件复制到手机上的指定目录（不存在会自动创建）。',
+    placeholder: '/sdcard/恢复_20261203_2200',
+    value: def,
+    okText: '开始恢复',
+  });
+  if (!dest) return;
+  try {
+    const j = await api(API + '/backup/restore', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ snapshot: sid, dest }),
+    });
+    const r = j.restore || {};
+    toast('已恢复 ' + (r.restored || 0) + ' 个文件到 ' + (r.dest || dest), 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+}
+async function actionBackupDelete(sid) {
+  const ok = await dialogConfirm({
+    title: '删除这次备份？',
+    message: '备份快照里的文件会被删除；如果内容在其它快照里还有，不会影响那些。',
+    okText: '删除',
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    const j = await api(API + '/backup/settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'delete', snapshot: sid }),
+    });
+    state.backupData = j.backup;
+    renderBackupView();
+    toast('已删除这次备份', 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
 /* ---------------- 系统设置 ---------------- */
 async function refreshSystem() {
   const j = await api(API + '/system');
   state.system = j.system;
   try { state.usersData = await api(API + '/users'); } catch (e) { state.usersData = null; }
   try { state.photoData = (await api(API + '/photo')).photo; } catch (e) { state.photoData = null; }
+  try { state.backupData = (await api(API + '/backup')).backup; } catch (e) { /* 备份接口不可用时不影响系统页 */ }
   try { state.appearance = (await api(API + '/appearance')).appearance; } catch (e) {}
   return state.system;
 }
@@ -794,32 +1091,13 @@ function renderSystemCards() {
       '<p class="sys-note">普通用户登录后只看得到自己的目录，可设只读。管理员用用户名 <code>admin</code> + 访问密码登录，能管理全部文件。</p>' +
       '<div class="sys-actions"><button class="btn primary" id="btnAddUser">添加用户</button></div>' +
       '</section>' +
-    '<section class="sys-card" data-group="apps"><div class="sys-card-head">相册自动备份<span class="pill ' +
-      (photoInfo.enabled ? 'ok' : 'off') + '">' + (photoInfo.enabled ? '已开启' : '未开启') + '</span></div>' +
-      '<div class="sys-kv"><span>上次结果</span><span>' + escapeHtml(photoInfo.last_result || '还没跑过') + '</span></div>' +
-      '<p class="sys-note">按间隔把手机相册（或指定目录）增量备份进云盘，重复照片按 SHA1 自动跳过。需要云盘服务在跑。</p>' +
-      '<div class="sys-actions" style="align-items:center">' +
-      '<input class="sys-input" id="photoSrc" placeholder="来源目录，如 /sdcard/DCIM/Camera" value="' + escapeHtml(photoInfo.src || '') + '">' +
-      '<input class="sys-input" id="photoDest" placeholder="存到云盘的目录名" value="' + escapeHtml(photoInfo.dest || '') + '">' +
-      '<input class="sys-input" id="photoExclude" placeholder="排除关键词，如 Screenshots,.tmp" value="' + escapeHtml(photoInfo.exclude || '') + '">' +
-      '<div class="sys-subtitle" style="flex-basis:100%">备份类型（可多选，至少一项）</div>' +
-      '<div class="chk-line" style="flex-basis:100%;gap:16px;flex-wrap:wrap">' +
-      [['photoTypeImage', '图片', 'image'], ['photoTypeVideo', '视频', 'video'], ['photoTypeFile', '文件（非图片/视频）', 'file']].map(([id, label, key]) =>
-        '<label class="chk-line" style="margin:0"><input type="checkbox" id="' + id + '"' +
-        (((photoInfo.types || ['image', 'video']).indexOf(key) >= 0) ? ' checked' : '') + '> ' + label + '</label>').join('') +
-      '</div>' +
-      '<label class="chk-line" style="flex-basis:100%;margin-top:2px"><input type="checkbox" id="photoDeleteAfter"' +
-      (photoInfo.delete_after ? ' checked' : '') + '> 备份成功后删除原文件（有风险，默认关）</label>' +
-      '<select class="sys-input" id="photoInterval" style="min-width:100px;flex:none">' +
-      [15, 30, 60, 180, 360, 720].map((m) => '<option value="' + m + '"' +
-        ((Number(photoInfo.interval_minutes) === m) ? ' selected' : '') + '>' + m + ' 分钟</option>').join('') +
-      '</select>' +
-      '<button class="btn" id="btnPhotoSave">保存</button>' +
-      '<button class="btn ' + (photoInfo.enabled ? '' : 'primary') + '" id="btnPhotoToggle">' +
-      (photoInfo.enabled ? '关闭自动备份' : '开启自动备份') + '</button>' +
-      '<button class="btn" id="btnPhotoRun">立即备份</button>' +
-      '<button class="btn" id="btnPhotoHistory">备份记录</button>' +
-      '</div></section>' +
+    '<section class="sys-card" data-group="apps"><div class="sys-card-head">手机备份<span class="pill ' +
+      ((state.backupData || {}).running ? 'err' : ((state.backupData || {}).enabled ? 'ok' : 'off')) + '">' +
+      ((state.backupData || {}).running ? '备份中' : ((state.backupData || {}).enabled ? '已开启' : '未开启')) + '</span></div>' +
+      '<div class="sys-kv"><span>上次结果</span><span>' + escapeHtml(((state.backupData || {}).last_result) || '还没跑过') + '</span></div>' +
+      '<div class="sys-kv"><span>备份内容</span><b>照片 / 视频 · 文档 · 安装包 · 联系人导出</b></div>' +
+      '<p class="sys-note">按「设备名 + 时间」存快照，重复文件按 SHA1 秒传；可手动或定时备份，也能一键恢复到手机。</p>' +
+      '<div class="sys-actions"><button class="btn primary" id="btnOpenBackup">打开手机备份</button></div></section>' +
     '<section class="sys-card" data-group="apps"><div class="sys-card-head">外观<span class="pill off">图标 / 主题色</span></div>' +
       '<div class="sys-subtitle">主题色</div><div class="color-row" id="colorRow">' +
       ['#2563eb', '#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#14b8a6', '#f43f5e'].map((c) =>
@@ -899,14 +1177,8 @@ function renderSystemCards() {
   if (renameBtn) renameBtn.onclick = actionRenameCloud;
   const rootBtn = $('btnChangeRoot');
   if (rootBtn) rootBtn.onclick = actionChangeRoot;
-  const photoHistoryBtn = $('btnPhotoHistory');
-  if (photoHistoryBtn) photoHistoryBtn.onclick = actionPhotoHistory;
-  const photoSave = $('btnPhotoSave');
-  if (photoSave) photoSave.onclick = () => photoAction('save');
-  const photoToggle = $('btnPhotoToggle');
-  if (photoToggle) photoToggle.onclick = () => photoAction(photoInfo.enabled ? 'disable' : 'enable');
-  const photoRun = $('btnPhotoRun');
-  if (photoRun) photoRun.onclick = () => photoAction('run');
+  const openBackupBtn = $('btnOpenBackup');
+  if (openBackupBtn) openBackupBtn.onclick = () => openView('backup');
   p.querySelectorAll('[data-sys-tab]').forEach((b) => {
     b.onclick = () => {
       state.sysTab = b.getAttribute('data-sys-tab');
@@ -1301,6 +1573,7 @@ function renderToolbar() {
     : (state.search ? ('搜索结果 · ' + n + ' 项')
       : (isShares ? ('共 ' + n + ' 个分享链接')
         : (state.view === 'trash' ? ('回收站 · ' + n + ' 项') : ('共 ' + n + ' 项')))));
+  if (state.view === 'backup') $('countText').textContent = '手机备份';
   $('btnClearTrash').hidden = state.view !== 'trash';
   const fileView = ['all', 'image', 'video', 'doc'].includes(state.view);
   const canBatch = fileView && state.entries.length > 0 && !(state.me && state.me.readonly);
@@ -1312,10 +1585,10 @@ function renderToolbar() {
   $('btnRestoreSel').hidden = !hasSel;
   $('btnPurgeSel').hidden = !hasSel;
   $('btnNewFolder').hidden = state.view !== 'all' || !!state.search || !!(state.me && state.me.readonly);
-  $('btnUpload').hidden = isShares || isSys || isTasks || !!(state.me && state.me.readonly);
+  $('btnUpload').hidden = isShares || isSys || isTasks || state.view === 'backup' || !!(state.me && state.me.readonly);
   const chkWrap = $('checkAll').closest('.chk');
-  if (chkWrap) chkWrap.hidden = isShares || isSys || isTasks;
-  $('viewToggle').hidden = isShares || isSys || isTasks;
+  if (chkWrap) chkWrap.hidden = isShares || isSys || isTasks || state.view === 'backup';
+  $('viewToggle').hidden = isShares || isSys || isTasks || state.view === 'backup';
   const th = $('tableHead');
   if (th) {
     const cs = th.querySelector('.col-size');
