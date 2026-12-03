@@ -44,7 +44,7 @@ STATIC_DIR = os.path.join(APP_DIR, "static")
 TRASH = ".trash"
 SHARES_FILE = ".shares.json"
 CHUNK = 1 << 20
-VERSION = "1.9.11"
+VERSION = "1.9.13"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -106,6 +106,25 @@ def save_settings(data):
 
 
 SECURITY_LOG_FILE = os.path.join(SETTINGS_DIR, "security.log")
+_share_hits = {}
+_share_hits_lock = threading.Lock()
+SHARE_HIT_WINDOW = 15
+
+
+def share_hit_recent(token, ip):
+    key = (token, ip)
+    with _share_hits_lock:
+        return time.time() - _share_hits.get(key, 0) < SHARE_HIT_WINDOW
+
+
+def share_hit_mark(token, ip):
+    key = (token, ip)
+    with _share_hits_lock:
+        _share_hits[key] = time.time()
+        if len(_share_hits) > 500:
+            cutoff = time.time() - 3600
+            for k in [k for k, v in _share_hits.items() if v < cutoff]:
+                _share_hits.pop(k, None)
 _sec_lock = threading.Lock()
 _sec_recent = []
 _login_fail = {}
@@ -377,6 +396,8 @@ class TunnelManager:
         self.started_at = 0
         self.proc = None
         self.lock = threading.Lock()
+        self.manual_stop = False
+        self.retry_count = 0
         self._cleanup_orphan()
 
     def bin_path(self):
@@ -407,18 +428,38 @@ class TunnelManager:
         return {
             "state": self.state, "stage": self.stage, "url": self.url, "error": self.error,
             "since": self.started_at, "provider": "cloudflared", "installed": bin_ok,
+            "auto_retry": bool(self.state == "error" and not self.manual_stop),
+            "retry_count": self.retry_count,
         }
 
     def start(self):
         with self.lock:
             if self.state in ("starting", "running"):
                 return
+            self.manual_stop = False
+        self.retry_count = 0
+        self._begin(0)
+
+    def _begin(self, attempt):
+        with self.lock:
+            if self.manual_stop:
+                return
             self.state = "starting"
-            self.stage = "准备中"
+            self.stage = "准备中" if attempt == 0 else ("第 %d 次自动重试" % attempt)
             self.url = ""
             self.error = ""
             self.started_at = int(time.time())
-        threading.Thread(target=self._run, daemon=True).start()
+        threading.Thread(target=self._run, args=(attempt,), daemon=True).start()
+
+    def _retry_after(self, attempt, delay):
+        for _ in range(max(1, delay)):
+            if self.manual_stop:
+                return
+            time.sleep(1)
+        if self.manual_stop:
+            return
+        if self.state == "error":
+            self._begin(attempt)
 
     def _download(self):
         os.makedirs(os.path.dirname(self.bin_path()), exist_ok=True)
@@ -493,7 +534,7 @@ class TunnelManager:
                 if not ok:
                     raise RuntimeError("分块下载失败（第 %d 字节）" % have)
 
-    def _run(self):
+    def _run(self, attempt=0):
         try:
             bin_path = self.bin_path()
             if (not os.path.exists(bin_path)) or os.path.getsize(bin_path) < 8 * 1024 * 1024:
@@ -522,6 +563,8 @@ class TunnelManager:
                     self.url = m.group(0)
                     self.state = "running"
                     self.stage = "已连接"
+                    self.error = ""
+                    self.retry_count = attempt
                     break
             if self.state != "running":
                 raise RuntimeError("启动超时：90 秒内没有拿到公网地址")
@@ -535,9 +578,18 @@ class TunnelManager:
         except Exception as e:
             self.state = "error"
             self.stage = ""
-            self.error = str(e)[:400]
+            if self.manual_stop:
+                self.error = str(e)[:400]
+                return
+            if attempt >= 10:
+                self.error = (str(e) + "（自动重试 10 次仍未成功，请稍后手动重试）")[:400]
+                return
+            delay = min(300, 90 * (attempt + 1))
+            self.error = (str(e) + "（%d 秒后自动重试）" % delay)[:400]
+            threading.Thread(target=self._retry_after, args=(attempt + 1, delay), daemon=True).start()
 
     def stop(self):
+        self.manual_stop = True
         proc = self.proc
         if proc is not None and proc.poll() is None:
             try:
@@ -1837,7 +1889,53 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         if self._is_webdav():
             return self.handle_webdav()
-        return self.fail("接口不存在", 404)
+        try:
+            parsed = urllib.parse.urlparse(self.path)
+            path, q = parsed.path, urllib.parse.parse_qs(parsed.query)
+            if path.startswith("/s/"):
+                m = re.match(r"^/s/([0-9a-f]{32})(/download)?/?$", path)
+                if not m:
+                    return self.fail("页面不存在", 404)
+                token, is_dl = m.group(1), bool(m.group(2))
+                share = self.cloud.get_share(token)
+                if not share:
+                    return self.send_share_error("链接已过期或被取消")
+                auth = self.cloud.auth
+                if auth is not None:
+                    self.cloud.set_scope(auth.scope_root(share.get("owner")))
+                if share.get("pass_hash") and not self.share_unlocked(share):
+                    return self.fail("需要提取码", 403)
+                if not is_dl:
+                    return self.send_headers(200, "text/html; charset=utf-8", 0)
+                if (share.get("max_downloads")
+                        and int(share.get("downloads", 0)) >= int(share["max_downloads"])
+                        and not share_hit_recent(token, self.client_address[0])):
+                    return self.fail("下载次数已经用完了", 403)
+                base = self.cloud.share_abs(share)
+                if not os.path.exists(base):
+                    return self.fail("文件已被删除", 404)
+                if os.path.isdir(base):
+                    return self.send_headers(200, "application/zip", 0)
+                st = os.stat(base)
+                ctype = (MIME_OVERRIDE.get(os.path.splitext(base)[1].lower())
+                         or mimetypes.guess_type(base)[0] or "application/octet-stream")
+                return self.send_headers(200, ctype, st.st_size, download=os.path.basename(base))
+            if path == "/download":
+                if not self.authorized():
+                    return self.fail("需要登录", 401)
+                rel = (q.get("path") or [""])[0]
+                abs_p, _ = self.cloud.safe(rel)
+                if not os.path.isfile(abs_p):
+                    return self.fail("文件不存在", 404)
+                st = os.stat(abs_p)
+                ctype = (MIME_OVERRIDE.get(os.path.splitext(abs_p)[1].lower())
+                         or mimetypes.guess_type(abs_p)[0] or "application/octet-stream")
+                return self.send_headers(200, ctype, st.st_size, download=os.path.basename(abs_p))
+            if path in ("/", "/index.html"):
+                return self.send_headers(200, "text/html; charset=utf-8", 0)
+            return self.fail("接口不存在", 404)
+        except Exception:
+            return self.fail("服务器出错", 500)
 
     def do_OPTIONS(self):
         if self._is_webdav():
@@ -2564,12 +2662,22 @@ class Handler(BaseHTTPRequestHandler):
                          "%s=%s; Path=/; Max-Age=86400; HttpOnly; SameSite=Lax"
                          % (self.share_cookie_name(share), value) + self.cookie_secure())
 
+    def _count_share_download(self, share):
+        token = share["token"]
+        ip = self.client_address[0]
+        if share_hit_recent(token, ip):
+            return
+        share_hit_mark(token, ip)
+        self.cloud.bump_share_download(token, ip, self.headers.get("User-Agent") or "")
+
     def handle_share_download(self, share, q):
         base = self.cloud.share_abs(share)
         if not os.path.exists(base):
             return self.send_share_error("文件已被删除")
         token = share["token"]
-        if share.get("max_downloads") and int(share.get("downloads", 0)) >= int(share["max_downloads"]):
+        if (share.get("max_downloads")
+                and int(share.get("downloads", 0)) >= int(share["max_downloads"])
+                and not share_hit_recent(token, self.client_address[0])):
             return self.send_share_error("下载次数已经用完了")
         if q.get("zip", ["0"])[0] == "1" and share.get("is_dir"):
             got = self.cloud.zip_dir(share.get("path") or "")
@@ -2577,7 +2685,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_share_error("文件夹不存在")
             tmp_name, zname = got
             try:
-                self.cloud.bump_share_download(token, self.client_address[0], self.headers.get("User-Agent") or "")
+                self._count_share_download(share)
                 return self.send_fs_file(tmp_name, download=zname)
             finally:
                 try:
@@ -2594,9 +2702,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail("路径不合法", 400)
             if not os.path.isfile(target):
                 return self.fail("文件不存在", 404)
-            self.cloud.bump_share_download(token, self.client_address[0], self.headers.get("User-Agent") or "")
+            self._count_share_download(share)
             return self.send_fs_file(target, download=os.path.basename(target))
-        self.cloud.bump_share_download(token, self.client_address[0], self.headers.get("User-Agent") or "")
+        self._count_share_download(share)
         return self.send_fs_file(base, download=os.path.basename(base))
 
     def do_POST(self):
