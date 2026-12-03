@@ -54,7 +54,7 @@ BSHARES_FILE = ".bshares.json"
 GUESTS_FILE = ".guests.json"
 GUEST_DIR = "访客备份"
 CHUNK = 1 << 20
-VERSION = "2.0.5"
+VERSION = "2.0.6"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -1441,7 +1441,9 @@ async function refresh() {
     (j.sessions || []).forEach(function (s) {
       (s.files || []).forEach(function (f) {
         total += f.size || 0; count++;
-        rows.push('<li><span class="fname">📄 ' + esc(f.name) + '</span><span class="fsize">' + fmt(f.size || 0) + '</span></li>');
+        rows.push('<li><a class="row" href="/u/' + TOKEN + '/file?rel=' + encodeURIComponent(f.rel) + '">' +
+          '<span class="fname">' + (f.image ? '🖼️ ' : '📄 ') + esc(f.name) + '</span>' +
+          '<span class="fsize">' + fmt(f.size || 0) + '</span><span class="fbtn">' + (f.image ? '查看' : '下载') + '</span></a></li>');
       });
     });
     document.getElementById('stat').textContent = count ? ('已备份 ' + count + ' 个文件 · 共 ' + fmt(total)) : '还没有备份文件';
@@ -3329,12 +3331,19 @@ class Handler(BaseHTTPRequestHandler):
                     started = int(m.get("started_at") or 0)
                 except Exception:
                     pass
+                fixed = []
+                for f in files:
+                    fn = f.get("name") or ""
+                    fixed.append({"name": fn, "size": int(f.get("size") or 0),
+                                  "rel": sid + "/" + fn,
+                                  "image": bool(re.search(r"\.(jpg|jpeg|png|gif|webp|bmp|heic)$", fn, re.I))})
+                files = fixed
                 out.append({"session": sid, "started_at": started, "files": files,
                             "bytes": sum(int(x.get("size") or 0) for x in files)})
         return out
 
     def handle_guest(self, path, q):
-        m = re.match(r"^/u/([0-9a-f]{32})(/backup|/list)?/?$", path)
+        m = re.match(r"^/u/([0-9a-f]{32})(/backup|/list|/file)?/?$", path)
         if not m:
             return self._send_html_page(share_error_html("页面不存在"), 404)
         token, sub = m.group(1), m.group(2) or ""
@@ -3345,6 +3354,19 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_html_page(guest_landing_html(guest, False))
         if sub == "/list":
             return self.json({"ok": True, "sessions": self.guest_sessions(token)})
+        if sub == "/file":
+            rel = (q.get("rel") or [""])[0]
+            parts = [p for p in rel.replace("\\", "/").split("/") if p]
+            if len(parts) != 2 or not re.match(r"^\d{8}_\d{6}$", parts[0]):
+                return self.fail("文件不存在", 404)
+            name = safe_name(os.path.basename(parts[1]))
+            base = os.path.join(getattr(self.cloud, "_root", ""), GUEST_DIR, token)
+            abs_p = os.path.abspath(os.path.join(base, parts[0], "files", name))
+            if not abs_p.startswith(os.path.abspath(base) + os.sep) or not os.path.isfile(abs_p):
+                return self.fail("文件不存在", 404)
+            ctype = mimetypes.guess_type(abs_p)[0] or "application/octet-stream"
+            inline = ctype.startswith(("image/", "video/", "audio/", "text/"))
+            return self.send_fs_file(abs_p, download=None if inline else name, inline=inline)
         if sub == "/backup":
             return self._send_html_page(guest_backup_html(guest))
         return self._send_html_page(guest_landing_html(guest, True))
