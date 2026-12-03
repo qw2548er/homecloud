@@ -106,7 +106,18 @@ async function boot() {
     state.ping = p;
     document.title = p.name || '我的云盘';
     $('loginTitle').textContent = p.name || '我的云盘';
-    if (p.auth_required) { showLogin(); return; }
+    if (p.auth_required) {
+      // 先看浏览器里有没有已登录会话，有就直接进，不重复要密码
+      try {
+        const mr = await fetch(API + '/me');
+        if (mr.ok) {
+          const mj = await mr.json();
+          if (mj && mj.me) { await enterApp(); return; }
+        }
+      } catch (e) { /* 没会话就走登录 */ }
+      showLogin();
+      return;
+    }
     await enterApp();
   } catch (e) {
     $('boot').innerHTML = '<div class="boot-text">连不上云盘服务</div>' +
