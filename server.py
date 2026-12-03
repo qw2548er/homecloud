@@ -44,7 +44,7 @@ STATIC_DIR = os.path.join(APP_DIR, "static")
 TRASH = ".trash"
 SHARES_FILE = ".shares.json"
 CHUNK = 1 << 20
-VERSION = "1.9.16"
+VERSION = "1.9.17"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -108,7 +108,7 @@ def save_settings(data):
 SECURITY_LOG_FILE = os.path.join(SETTINGS_DIR, "security.log")
 _share_hits = {}
 _share_hits_lock = threading.Lock()
-SHARE_HIT_WINDOW = 300
+SHARE_HIT_WINDOW = 60
 
 
 def share_hit_recent(token, ip):
@@ -1868,6 +1868,7 @@ class Handler(BaseHTTPRequestHandler):
                 extra["Content-Range"] = "bytes %d-%d/%d" % (start, end, size)
         length = (end - start + 1) if size else 0
         self.send_headers(code, ctype, length, extra=extra, download=download, inline=inline)
+        self._sent_ok_eof = False
         written = 0
         try:
             with open(abs_path, "rb") as f:
@@ -1882,6 +1883,9 @@ class Handler(BaseHTTPRequestHandler):
                     remaining -= len(chunk)
         except (BrokenPipeError, ConnectionResetError):
             pass
+        # 只有「请求范围全部写完」且「这次请求覆盖到文件末尾」才算一次完整下载
+        # 这样浏览器断点续传/分片下载也能正确计到一次
+        self._sent_ok_eof = (written >= length and end >= size - 1)
         return written
 
     # ---------- WebDAV（把云盘映射成网络驱动器） ----------
@@ -2669,8 +2673,12 @@ class Handler(BaseHTTPRequestHandler):
                          % (self.share_cookie_name(share), value) + self.cookie_secure())
 
     def _count_share_download(self, share):
-        self.cloud.bump_share_download(share["token"], self.client_address[0],
-                                       self.headers.get("User-Agent") or "")
+        token = share["token"]
+        ip = self.client_address[0]
+        if share_hit_recent(token, ip):
+            return
+        share_hit_mark(token, ip)
+        self.cloud.bump_share_download(token, ip, self.headers.get("User-Agent") or "")
 
     def handle_share_download(self, share, q):
         base = self.cloud.share_abs(share)
@@ -2686,9 +2694,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_share_error("文件夹不存在", 404)
             tmp_name, zname = got
             try:
-                total = os.path.getsize(tmp_name)
                 result = self.send_fs_file(tmp_name, download=zname)
-                if result >= total:
+                if getattr(self, "_sent_ok_eof", False):
                     self._count_share_download(share)
                 return result
             finally:
@@ -2707,11 +2714,11 @@ class Handler(BaseHTTPRequestHandler):
             if not os.path.isfile(target):
                 return self.fail("文件不存在", 404)
             result = self.send_fs_file(target, download=os.path.basename(target))
-            if result >= os.path.getsize(target):
+            if getattr(self, "_sent_ok_eof", False):
                 self._count_share_download(share)
             return result
         result = self.send_fs_file(base, download=os.path.basename(base))
-        if result >= os.path.getsize(base):
+        if getattr(self, "_sent_ok_eof", False):
             self._count_share_download(share)
         return result
 
