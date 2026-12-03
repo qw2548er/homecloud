@@ -790,6 +790,7 @@ function renderBackupView() {
           '<span class="bp-snap-sub">已备份 ' + (g.uploads || 0) + ' 个文件 · 共 ' + fmtSize(g.stored_bytes || 0) + ' · ' + escapeHtml(exp) +
           (g.has_password ? ' · 有提取码' : '') + '</span></div>' +
           '<button class="btn ghost sm" data-gcopy="' + escapeHtml(g.token) + '">复制链接</button>' +
+          '<button class="btn ghost sm" data-gqr="' + escapeHtml(g.token) + '">二维码</button>' +
           '<button class="btn ghost danger sm" data-gdel="' + escapeHtml(g.token) + '">取消</button></div>';
       }).join('') || '<p class="sys-note">还没有邀请链接。</p>') + '</div>' +
     '</section>' +
@@ -834,6 +835,12 @@ function renderBackupView() {
   if (gCreate) gCreate.onclick = guestCreate;
   p.querySelectorAll('[data-gcopy]').forEach((btn) => {
     btn.onclick = () => copyGuestLink(btn.getAttribute('data-gcopy'));
+  });
+  p.querySelectorAll('[data-gqr]').forEach((btn) => {
+    btn.onclick = async () => {
+      const bases = await backupShareBases();
+      showQrDialog('扫码开始备份', (bases.public || bases.lan) + '/u/' + btn.getAttribute('data-gqr'));
+    };
   });
   p.querySelectorAll('[data-gdel]').forEach((btn) => {
     btn.onclick = async () => {
@@ -1048,6 +1055,24 @@ async function copyGuestLink(token) {
     toast('复制失败，链接：' + url, 'err');
   }
 }
+function showQrDialog(title, text) {
+  let img = '';
+  try {
+    if (typeof qrcode !== 'function') throw new Error('no lib');
+    const q = qrcode(0, 'M');
+    q.addData(text);
+    q.make();
+    img = '<img class="qr-img" alt="二维码" src="' + q.createDataURL(6, 2) + '">';
+  } catch (e) {
+    img = '<p class="sys-note">二维码生成失败</p>';
+  }
+  const d = $('dialog');
+  d.innerHTML = '<h3>' + escapeHtml(title) + '</h3>' + img +
+    '<input type="text" readonly value="' + escapeHtml(text) + '">' +
+    '<div class="dialog-actions"><button class="btn primary" id="qrClose">关闭</button></div>';
+  $('overlay').hidden = false;
+  $('qrClose').onclick = closeDialog;
+}
 async function backupShareBases() {
   const out = { lan: location.origin, public: '' };
   try {
@@ -1127,6 +1152,7 @@ async function backupShareCreate(sid) {
       '<div class="dialog-actions">' +
       (pubUrl ? '<button class="btn primary" id="bsCopyPub">复制公网链接</button>' : '') +
       '<button class="btn" id="bsCopyLan">复制局域网链接</button>' +
+      '<button class="btn" id="bsQr">二维码</button>' +
       '<button class="btn" id="dlgClose">关闭</button></div>' +
       (pubUrl ? '<p class="sys-note">公网地址重启服务后会变，旧链接会失效。</p>' : '');
     $('overlay').hidden = false;
@@ -1136,6 +1162,7 @@ async function backupShareCreate(sid) {
     };
     $('dlgClose').onclick = closeDialog;
     $('bsCopyLan').onclick = () => copy(payload(lanUrl), '局域网链接');
+    $('bsQr').onclick = () => showQrDialog('扫码浏览备份', pubUrl || lanUrl);
     if (pubUrl) $('bsCopyPub').onclick = () => copy(payload(pubUrl), '公网链接');
   } catch (e) { toast(e.message, 'err'); }
 }
@@ -1969,12 +1996,15 @@ async function showShareLink(share, password, maxDownloads) {
       ? '<button class="btn primary" id="dlgCopyPublic">复制公网链接</button>'
       : '') +
     '<button class="btn" id="dlgCopyLocal">复制局域网链接</button>' +
+    '<button class="btn" id="dlgQr">二维码</button>' +
     '<button class="btn" id="dlgClose">关闭</button></div>' +
     (publicUrl ? '<p class="sys-note">公网地址重启服务后会变，旧链接会失效。</p>' : '');
   $('overlay').hidden = false;
   const payload = (u) => u + (code ? (String.fromCharCode(10) + code) : '');
   const pubBtn = $('dlgCopyPublic');
   if (pubBtn) pubBtn.onclick = () => copyText(payload(publicUrl), '公网链接');
+  const qrBtn = $('dlgQr');
+  if (qrBtn) qrBtn.onclick = () => showQrDialog('扫码打开分享', publicUrl || localUrl);
   $('dlgCopyLocal').onclick = () => copyText(payload(localUrl), '局域网链接');
   $('dlgClose').onclick = () => { closeDialog(); load(); };
 }
