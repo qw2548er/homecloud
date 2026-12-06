@@ -380,6 +380,10 @@ def main():
     check("backup status", bool(bk.get("device")) and isinstance(bk.get("sources"), list))
     check("backup snapshots", isinstance(bk.get("snapshots"), list))
 
+    # 停止服务接口（放在最后：调用后服务会退出）
+    st, raw = req("/api/system/stop", b"{}", headers={"Content-Type": "application/json"})
+    check("server stop", st == 200 and b"stopped" in raw)
+
     print("\n全部通过（%d 项）" % ok_count)
 
 

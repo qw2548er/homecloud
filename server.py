@@ -54,7 +54,7 @@ BSHARES_FILE = ".bshares.json"
 GUESTS_FILE = ".guests.json"
 GUEST_DIR = "访客备份"
 CHUNK = 1 << 20
-VERSION = "2.0.6"
+VERSION = "2.0.7"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -3862,6 +3862,9 @@ class Handler(BaseHTTPRequestHandler):
                 save_settings(settings)
                 self.cloud.name = name
                 return self.ok(name=name)
+            if path == "/api/system/stop":
+                self.require_admin()
+                return self.stop_server_soon()
             if path == "/api/tunnel":
                 self.require_admin()
                 data = self.read_json()
@@ -4052,6 +4055,36 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             sys.stderr.write("[%s] POST %s 出错: %r\n" % (now_str(), self.path, e))
             return self.fail("服务器出错：%s" % e, 500)
+
+    def stop_server_soon(self):
+        """停止云盘服务：先停守护进程（防止被拉起），再关隧道、关 HTTP 服务并退出。"""
+        try:
+            daemon_pid = int(open(DAEMON_PID_FILE, "r", encoding="utf-8").read().strip())
+            os.kill(daemon_pid, signal.SIGTERM)
+        except Exception:
+            pass
+        httpd = self.server
+
+        def _run():
+            time.sleep(0.35)
+            try:
+                tunnel = getattr(httpd, "tunnel", None)
+                if tunnel is not None:
+                    tunnel.stop()
+            except Exception:
+                pass
+            try:
+                httpd.shutdown()
+            except Exception:
+                pass
+            try:
+                httpd.server_close()
+            except Exception:
+                pass
+            os._exit(0)
+
+        threading.Thread(target=_run, daemon=True).start()
+        return self.ok(stopped=True)
 
     def handle_upload(self, q):
         abs_dir, _ = self.cloud.safe(q.get("path", [""])[0])

@@ -3,6 +3,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { toggleWeb, backupRunning } from './power.js'
 
 export const name = 'local-homecloud'
 
@@ -111,6 +112,31 @@ const actions = {
     copy: last.lan + '#/system',
     toast: isZh(event && event.locale) ? '已复制云盘地址' : 'Address copied',
   }),
+  'hc-power': (scope, event) => {
+    const zh = isZh(event && event.locale)
+    return {
+      pending: { label: zh ? '正在切换网页…' : 'Switching…', timeoutMs: 25000 },
+      result: async (signal) => {
+        if (signal && signal.aborted) return { toast: zh ? '已取消' : 'Cancelled' }
+        if (await backupRunning()) {
+          return { toast: zh ? '正在备份，备份完再关' : 'Backup running; try later' }
+        }
+        const out = await toggleWeb()
+        if (!out.ok) {
+          return { toast: String(out.error || (zh ? '操作失败' : 'Failed')).slice(0, 40) }
+        }
+        const running = !!out.running
+        return {
+          toast: running ? (zh ? '网页已启动' : 'Web started') : (zh ? '网页已停止' : 'Web stopped'),
+          patch: {
+            running,
+            state: running ? (zh ? '运行中' : 'Running') : (zh ? '未运行' : 'Offline'),
+            powerLabel: running ? (zh ? '停止网页' : 'Stop web') : (zh ? '启动网页' : 'Start web'),
+          },
+        }
+      },
+    }
+  },
   'hc-photo-run': () => {
     apiPost('/api/backup/settings', { action: 'run' })
     return { toast: '已通知云盘开始备份' }
@@ -184,9 +210,15 @@ export function apply(ctx) {
               type: 'actions',
               items: [
                 { label: zh ? '复制地址' : 'Copy URL', action: 'hc-copy', icon: 'copy', style: 'primary' },
+                { label: zh ? '公网打开' : 'Open public', action: 'hc-open', icon: 'globe' },
+                { label: { $: 'data.powerLabel' }, action: 'hc-power', icon: 'power' },
+              ],
+            },
+            {
+              type: 'actions',
+              items: [
                 { label: zh ? '离线任务' : 'Downloads', action: 'hc-open-downloads', icon: 'download' },
                 { label: zh ? '手机备份' : 'Phone backup', action: 'hc-open-photo', icon: 'image' },
-                { label: zh ? '公网打开' : 'Open public', action: 'hc-open', icon: 'globe' },
               ],
             },
           ],
@@ -198,13 +230,15 @@ export function apply(ctx) {
           const ping = await apiGet('/api/ping')
           if (!ping || ping.error) {
             return { state: zh ? '未运行' : 'Offline', version: '—', storage: '—', port: '—',
-              usedPct: 0, usageCaption: '云盘服务没启动',
-              note: zh ? '在手机上启动云盘服务后，这里会自动连上。' : 'Start the cloud service on the phone.' }
+              usedPct: 0, usageCaption: '云盘服务没启动', running: false,
+              powerLabel: zh ? '启动网页' : 'Start web',
+              note: zh ? '点下面的「启动网页」把云盘服务拉起来。' : 'Tap “Start web” to start the cloud service.' }
           }
           if (ping.auth_required) {
             return { state: zh ? '需要密码' : 'Locked', version: ping.version, storage: '—',
-              port: '8899', usedPct: 0, usageCaption: '登录浏览器后可见',
-              note: zh ? '云盘开了访问密码，先在浏览器登录一次再回来刷新。' : 'Sign in from a browser first.' }
+              port: '8899', usedPct: 0, usageCaption: '登录浏览器后可见', running: true,
+              powerLabel: zh ? '停止网页' : 'Stop web',
+              note: zh ? '云盘开了访问密码，先在浏览器登录一次再回来刷新；点「停止网页」可以关掉服务。' : 'Sign in from a browser first.' }
           }
           const sys = await apiGet('/api/system')
           const usage = await apiGet('/api/usage')
@@ -218,6 +252,8 @@ export function apply(ctx) {
           const u = (usage && usage.usage) || {}
           return {
             state: zh ? '运行中' : 'Running',
+            running: true,
+            powerLabel: zh ? '停止网页' : 'Stop web',
             version: ping.version || '—',
             port: String(port),
             storage: `${fmtSize(u.used)} / ${fmtSize(u.total)}`,

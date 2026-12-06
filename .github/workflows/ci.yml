@@ -14,11 +14,13 @@ jobs:
         with:
           python-version: "3.12"
       - name: Python 语法检查
-        run: python -m py_compile server.py tests/smoke_test.py tools/backup.py tests/backup_test.py
+        run: python -m py_compile server.py tests/smoke_test.py tests/power_test.py tools/backup.py tests/backup_test.py
       - name: 前端弹窗自测
         run: node tests/ui_share_dialog_test.mjs
       - name: 备份引擎自测
         run: python tests/backup_test.py
+      - name: 服务启停接口自测
+        run: python tests/power_test.py
       - name: 启动服务并跑冒烟测试
         run: |
           set -e
