@@ -38,6 +38,7 @@ import uuid
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from tasks import TaskCenter
+import syspanel
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(APP_DIR, "static")
@@ -54,7 +55,7 @@ BSHARES_FILE = ".bshares.json"
 GUESTS_FILE = ".guests.json"
 GUEST_DIR = "访客备份"
 CHUNK = 1 << 20
-VERSION = "2.0.7"
+VERSION = "3.0.0"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -3192,6 +3193,31 @@ class Handler(BaseHTTPRequestHandler):
                 manifest = backup_engine.load_manifest(settings.get("root") or "",
                                                        cfg.get("device") or "我的手机", sid)
                 return self.json({"ok": True, "manifest": manifest})
+            if path == "/api/server/monitor":
+                self.require_admin()
+                return self.json({"ok": True, "monitor": syspanel.monitor_snapshot()})
+            if path == "/api/server/cron":
+                self.require_admin()
+                return self.json({"ok": True, "tasks": syspanel.list_cron()})
+            if path == "/api/server/logs":
+                self.require_admin()
+                return self.json({"ok": True, "logs": syspanel.list_logs()})
+            if path == "/api/server/log":
+                self.require_admin()
+                name = (q.get("file") or [""])[0]
+                tail = (q.get("tail") or ["200"])[0]
+                return self.json({"ok": True, "log": syspanel.read_log(name, tail)})
+            if path == "/api/server/services":
+                self.require_admin()
+                return self.json({"ok": True, "services": self.server_service_status()})
+            if path == "/api/server/components":
+                self.require_admin()
+                return self.json({"ok": True, "components": syspanel.list_components()})
+            if path == "/api/server/ports":
+                self.require_admin()
+                extra = (q.get("port") or [""])[0]
+                port = int(getattr(getattr(self.server, "tunnel", None), "port", 8899) or 8899)
+                return self.json({"ok": True, "ports": syspanel.list_ports(port, extra)})
             if path == "/api/system":
                 self.require_admin()
                 return self.json({"ok": True, "system": system_status(self.server)})
@@ -3862,6 +3888,37 @@ class Handler(BaseHTTPRequestHandler):
                 save_settings(settings)
                 self.cloud.name = name
                 return self.ok(name=name)
+            if path == "/api/server/cron":
+                self.require_admin()
+                data = self.read_json()
+                action = str(data.get("action") or "create")
+                if action == "create":
+                    return self.ok(task=syspanel.create_cron(data))
+                if action == "update":
+                    return self.ok(task=syspanel.update_cron(str(data.get("id") or ""), data))
+                if action == "delete":
+                    syspanel.delete_cron(str(data.get("id") or ""))
+                    return self.ok()
+                if action == "run":
+                    syspanel.run_cron(str(data.get("id") or ""))
+                    return self.ok()
+                if action == "toggle":
+                    return self.ok(task=syspanel.set_cron_enabled(str(data.get("id") or ""),
+                                                                   bool(data.get("enabled"))))
+                raise ValueError("action 不合法")
+            if path == "/api/server/terminal":
+                self.require_admin()
+                data = self.read_json()
+                return self.ok(**syspanel.run_terminal(str(data.get("command") or ""),
+                                                       data.get("timeout") or 20))
+            if path == "/api/server/service":
+                self.require_admin()
+                data = self.read_json()
+                return self.handle_server_service(str(data.get("action") or ""))
+            if path == "/api/server/component":
+                self.require_admin()
+                data = self.read_json()
+                return self.ok(**syspanel.install_component(str(data.get("name") or "")))
             if path == "/api/system/stop":
                 self.require_admin()
                 return self.stop_server_soon()
@@ -4056,6 +4113,75 @@ class Handler(BaseHTTPRequestHandler):
             sys.stderr.write("[%s] POST %s 出错: %r\n" % (now_str(), self.path, e))
             return self.fail("服务器出错：%s" % e, 500)
 
+    def server_service_status(self):
+        httpd = self.server
+        settings = load_settings()
+        tunnel = getattr(httpd, "tunnel", None)
+        tun = tunnel.status() if tunnel is not None else {}
+        pid = syspanel.daemon_pid()
+        port = int(getattr(tunnel, "port", 8899) or 8899)
+        return {
+            "cloud": {
+                "running": True,
+                "port": port,
+                "uptime": int(time.time() - getattr(httpd, "started_at", time.time())),
+                "version": VERSION,
+                "name": self.cloud.name,
+                "root": self.cloud.root,
+            },
+            "daemon": {"running": bool(pid), "pid": pid,
+                       "autostart": bool(settings.get("autostart"))},
+            "tunnel": tun,
+        }
+
+    def handle_server_service(self, action):
+        httpd = self.server
+        settings = load_settings()
+        tunnel = getattr(httpd, "tunnel", None)
+        port = int(getattr(tunnel, "port", 8899) or 8899)
+        if action in ("tunnel_start", "tunnel_stop"):
+            enabled = action == "tunnel_start"
+            settings["tunnel"] = {"enabled": enabled}
+            save_settings(settings)
+            if tunnel is not None:
+                if enabled:
+                    tunnel.start()
+                else:
+                    tunnel.stop()
+            return self.ok(services=self.server_service_status())
+        if action == "daemon_start":
+            if not settings.get("autostart"):
+                raise ValueError("先把开机自启打开，守护进程才会常驻")
+            if syspanel.daemon_pid():
+                raise ValueError("守护进程已经在运行")
+            syspanel.start_daemon()
+            time.sleep(1.0)
+            return self.ok(services=self.server_service_status())
+        if action == "daemon_stop":
+            syspanel.stop_daemon()
+            time.sleep(0.5)
+            return self.ok(services=self.server_service_status())
+        if action in ("autostart_on", "autostart_off"):
+            settings["autostart"] = action == "autostart_on"
+            if action == "autostart_on" and not syspanel.daemon_pid():
+                try:
+                    syspanel.start_daemon()
+                    time.sleep(0.8)
+                except Exception:
+                    pass
+            save_settings(settings)
+            return self.ok(services=self.server_service_status())
+        if action == "restart_server":
+            if syspanel.daemon_pid():
+                syspanel.schedule_self_exit()
+                return self.ok(restarting=True, message="守护进程会在 10 秒内重新拉起")
+            syspanel.spawn_restart_helper(port, self.cloud.root, bool(settings.get("autostart")))
+            syspanel.schedule_self_exit()
+            return self.ok(restarting=True, message="正在重启，几秒后自动恢复")
+        if action == "stop_server":
+            return self.stop_server_soon()
+        raise ValueError("action 不合法")
+
     def stop_server_soon(self):
         """停止云盘服务：先停守护进程（防止被拉起），再关隧道、关 HTTP 服务并退出。"""
         try:
@@ -4233,6 +4359,7 @@ def main():
     httpd.tunnel = TunnelManager(args.port)
     httpd.tasks = TaskCenter(cloud)
     threading.Thread(target=backup_loop, args=(cloud,), daemon=True).start()
+    syspanel.start_background()
     try:
         settings = load_settings()
         settings["root"] = cloud.root

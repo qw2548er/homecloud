@@ -554,3 +554,30 @@ a{color:var(--hc-accent)}
 .bp-brow-sub{flex:none;font-size:11.5px;color:#8b99ad}
 .bp-brow-dl{flex:none;color:#2563eb;text-decoration:none;font-size:12px;padding:0 4px}
 .bp-crumb{color:#2563eb;text-decoration:none}
+
+/* ---------------- 服务器页（学宝塔） ---------------- */
+.server-page{flex:1;min-height:0;overflow:auto;padding:22px 24px;background:#f7f9fd;display:flex;flex-direction:column;gap:14px}
+.server-page[hidden]{display:none}
+.sv-tabs{display:flex;gap:6px;flex-wrap:wrap}
+.sv-tab{padding:7px 14px;border-radius:999px;border:1px solid #e2e9f4;background:#fff;color:#4a5c75;font-size:13px;cursor:pointer}
+.sv-tab.active{background:#2563eb;border-color:#2563eb;color:#fff}
+.sv-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px}
+.sv-metric{background:#fff;border:1px solid #e8eef7;border-radius:12px;padding:12px 14px}
+.sv-metric .k{font-size:11.5px;color:#8b99ad}
+.sv-metric .v{font-size:19px;font-weight:600;color:#26364c;margin-top:4px}
+.sv-metric .s{font-size:11px;color:#93a2b8;margin-top:2px;word-break:break-all}
+.sv-chart{background:#fff;border:1px solid #e8eef7;border-radius:12px;padding:10px 12px}
+.sv-chart svg{width:100%;height:80px;display:block}
+.sv-term{background:#0f172a;color:#d6e2f5;border-radius:12px;padding:12px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;line-height:1.55;max-height:44vh;overflow:auto;white-space:pre-wrap;word-break:break-all;min-height:140px}
+.sv-cmdrow{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.sv-cmdrow .sys-input{flex:1;min-width:160px;font-family:ui-monospace,Menlo,Consolas,monospace}
+.sv-chip{padding:4px 10px;border:1px solid #dbe4f0;border-radius:999px;background:#fff;font-size:11.5px;color:#4a5c75;cursor:pointer}
+.sv-chip:active{background:#eef4ff}
+.sv-pre{background:#0f172a;color:#d6e2f5;border-radius:10px;padding:10px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11.5px;line-height:1.5;max-height:40vh;overflow:auto;white-space:pre-wrap;word-break:break-all;margin:0}
+.sv-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:9px 0;border-top:1px solid #eef2f8}
+.sv-row:first-of-type{border-top:0}
+.sv-row .grow{flex:1;min-width:160px}
+.sv-sub{font-size:11.5px;color:#8b99ad;margin-top:2px;word-break:break-all}
+.sv-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#cbd5e1;margin-right:4px}
+.sv-dot.on{background:#22c55e}.sv-dot.off{background:#cbd5e1}.sv-dot.err{background:#ef4444}
+@media (max-width:760px){.server-page{padding:12px}.sv-metric .v{font-size:17px}}

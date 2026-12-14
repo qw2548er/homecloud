@@ -1,6 +1,6 @@
 {
   "name": "local-homecloud",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "type": "module",
   "main": "lib/index.js",
@@ -10,7 +10,8 @@
     }
   },
   "engines": {
-    "dsh": ">=0.2.1-rc.2 <0.3.0-0"
+    "dsh": ">=0.2.1-rc.2 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0",
+    "node": ">=20"
   },
   "dshGo": {
     "v": 1,

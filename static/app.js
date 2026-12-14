@@ -24,6 +24,13 @@ const state = {
   backupData: null,
   backupTimer: null,
   guestData: [],
+  serverTab: localStorage.getItem('hc_servertab') || 'monitor',
+  serverTimer: null,
+  serverData: null,
+  serverLogName: '',
+  serverPortProbe: '',
+  termOut: '',
+  termBusy: false,
   sysTab: localStorage.getItem('hc_systab') || 'overview',
   tasksTimer: null,
   tasksData: null,
@@ -247,7 +254,7 @@ async function enterApp() {
   try {
     const h = decodeURIComponent(location.hash.replace(/^#\/?/, ''));
     if (h) {
-      if (['system', 'shares', 'trash', 'offline', 'image', 'video', 'doc', 'backup'].includes(h)) state.view = h;
+      if (['system', 'shares', 'trash', 'offline', 'image', 'video', 'doc', 'backup', 'server'].includes(h)) state.view = h;
       else state.path = h;
     }
   } catch (e) {}
@@ -283,6 +290,12 @@ async function load() {
       j = {};
     } else if (state.view === 'backup') {
       await refreshBackup();
+      const u = await api(API + '/usage');
+      state.usage = u.usage;
+      state.entries = [];
+      j = {};
+    } else if (state.view === 'server') {
+      await refreshServerData();
       const u = await api(API + '/usage');
       state.usage = u.usage;
       state.entries = [];
@@ -335,10 +348,13 @@ function render() {
   const isSys = state.view === 'system';
   const isTasks = state.view === 'offline';
   const isBackup = state.view === 'backup';
+  const isServer = state.view === 'server';
   $('sysPage').hidden = !isSys;
   $('taskPage').hidden = !isTasks;
   const bpPage = $('backupPage');
   if (bpPage) bpPage.hidden = !isBackup;
+  const spPage = $('serverPage');
+  if (spPage) spPage.hidden = !isServer;
   if (isSys) {
     $('fileList').hidden = true;
     $('tableHead').hidden = true;
@@ -347,12 +363,24 @@ function render() {
     startSysPoll();
     stopTasksPoll();
     stopBackupPoll();
+    stopServerPoll();
+  } else if (isServer) {
+    $('fileList').hidden = true;
+    $('tableHead').hidden = true;
+    $('empty').hidden = true;
+    stopSysPoll();
+    stopTasksPoll();
+    stopBackupPoll();
+    if (!state.serverData) refreshServerData();
+    renderServerView();
+    startServerPoll();
   } else if (isBackup) {
     $('fileList').hidden = true;
     $('tableHead').hidden = true;
     $('empty').hidden = true;
     stopSysPoll();
     stopTasksPoll();
+    stopServerPoll();
     if (!state.backupData) refreshBackup();
     renderBackupView();
     startBackupPoll();
@@ -362,6 +390,7 @@ function render() {
     $('empty').hidden = true;
     stopSysPoll();
     stopBackupPoll();
+    stopServerPoll();
     renderTaskView();
     startTasksPoll();
   } else {
@@ -369,6 +398,7 @@ function render() {
     stopSysPoll();
     stopTasksPoll();
     stopBackupPoll();
+    stopServerPoll();
     if (state.view === 'shares') renderShares(); else renderList();
     syncRowSelection();
   }
@@ -380,7 +410,7 @@ function render() {
 function renderNav() {
   document.querySelectorAll('.nav-item').forEach((b) => {
     const view = b.getAttribute('data-view');
-    if ((view === 'system' || view === 'backup') && state.me && !state.me.admin) {
+    if ((view === 'system' || view === 'backup' || view === 'server') && state.me && !state.me.admin) {
       b.hidden = true;
       return;
     }
@@ -404,6 +434,8 @@ function renderCrumbs() {
     html = '<span class="crumb current"><svg style="width:15px;height:15px;margin-right:5px"><use href="#i-gear"/></svg>系统设置</span>';
   } else if (state.view === 'backup') {
     html = '<span class="crumb current"><svg style="width:15px;height:15px;margin-right:5px"><use href="#i-backup"/></svg>手机备份</span>';
+  } else if (state.view === 'server') {
+    html = '<span class="crumb current"><svg style="width:15px;height:15px;margin-right:5px"><use href="#i-server"/></svg>服务器</span>';
   } else if (state.view === 'offline') {
     html = '<span class="crumb current"><svg style="width:15px;height:15px;margin-right:5px"><use href="#i-download"/></svg>离线下载</span>';
   } else if (state.view !== 'all') {
@@ -673,6 +705,359 @@ async function extractItem(item) {
     });
     toast('已开始解压，可到「离线下载」页看进度', 'ok');
   } catch (e) { toast(e.message, 'err'); }
+}
+
+/* ---------------- 服务器（学宝塔） ---------------- */
+function fmtUptime(sec) {
+  if (sec === null || sec === undefined) return '—';
+  sec = Math.max(0, Math.floor(sec));
+  const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
+  if (d) return d + ' 天 ' + h + ' 小时';
+  if (h) return h + ' 小时 ' + m + ' 分';
+  return m + ' 分 ' + (sec % 60) + ' 秒';
+}
+function svgSpark(values, color) {
+  const vals = (values || []).map((v) => (typeof v === 'number' ? v : null));
+  const real = vals.filter((v) => v !== null);
+  if (!real.length) return '<svg viewBox="0 0 300 80" preserveAspectRatio="none"></svg>';
+  const max = Math.max(100, ...real);
+  const n = vals.length;
+  const step = n > 1 ? 300 / (n - 1) : 0;
+  const pts = [];
+  let started = false;
+  vals.forEach((v, i) => {
+    if (v === null) { started = false; return; }
+    const y = 78 - (Math.min(max, Math.max(0, v)) / max) * 70;
+    pts.push((started ? 'L' : 'M') + (i * step).toFixed(1) + ',' + y.toFixed(1));
+    started = true;
+  });
+  return '<svg viewBox="0 0 300 80" preserveAspectRatio="none"><path d="' + pts.join(' ') + '" fill="none" stroke="' + color + '" stroke-width="2"/></svg>';
+}
+async function refreshServerData() {
+  const tab = state.serverTab || 'monitor';
+  const sd = state.serverData || (state.serverData = {});
+  try {
+    if (tab === 'monitor') {
+      sd.monitor = (await api(API + '/server/monitor')).monitor;
+    } else if (tab === 'cron') {
+      sd.tasks = (await api(API + '/server/cron')).tasks || [];
+    } else if (tab === 'logs') {
+      sd.logs = (await api(API + '/server/logs')).logs || [];
+      const pick = state.serverLogName || ((sd.logs.find((x) => x.exists) || {}).name || '');
+      state.serverLogName = pick;
+      if (pick) sd.log = (await api(API + '/server/log?file=' + encodeURIComponent(pick) + '&tail=300')).log;
+      else sd.log = null;
+    } else if (tab === 'services') {
+      sd.services = (await api(API + '/server/services')).services;
+    } else if (tab === 'components') {
+      sd.components = (await api(API + '/server/components')).components || [];
+    } else if (tab === 'ports') {
+      const q = state.serverPortProbe ? ('?port=' + encodeURIComponent(state.serverPortProbe)) : '';
+      sd.ports = (await api(API + '/server/ports' + q)).ports || [];
+    }
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+  return sd;
+}
+function startServerPoll() {
+  if (state.serverTimer) return;
+  state.serverTimer = setInterval(async () => {
+    if (state.view !== 'server') return;
+    if (!$('overlay').hidden) return;
+    const ae = document.activeElement;
+    if (ae && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ae.tagName)) return;
+    const tab = state.serverTab;
+    const key = tab === 'monitor' ? 'monitor' : (tab === 'services' ? 'services' : (tab === 'components' ? 'components' : ''));
+    if (!key) return;
+    if (state.termBusy) return;
+    const page = $('serverPage');
+    const top = page ? page.scrollTop : 0;
+    const before = JSON.stringify((state.serverData || {})[key] || null);
+    try { await refreshServerData(); } catch (e) { return; }
+    const after = JSON.stringify((state.serverData || {})[key] || null);
+    if (before === after) return;
+    renderServerView();
+    if (page) page.scrollTop = top;
+  }, 5000);
+}
+function stopServerPoll() {
+  if (state.serverTimer) { clearInterval(state.serverTimer); state.serverTimer = null; }
+}
+function renderServerView() {
+  const p = $('serverPage');
+  if (!p) return;
+  const sd = state.serverData || {};
+  const tab = state.serverTab || 'monitor';
+  const tabs = [['monitor', '监控'], ['terminal', '终端'], ['cron', '计划任务'], ['logs', '日志'], ['services', '服务'], ['components', '组件'], ['ports', '端口']];
+  let body = '';
+  if (tab === 'monitor') body = renderServerMonitor(sd.monitor);
+  else if (tab === 'terminal') body = renderServerTerminal();
+  else if (tab === 'cron') body = renderServerCron(sd.tasks || []);
+  else if (tab === 'logs') body = renderServerLogs(sd);
+  else if (tab === 'services') body = renderServerServices(sd.services);
+  else if (tab === 'components') body = renderServerComponents(sd.components);
+  else if (tab === 'ports') body = renderServerPorts(sd.ports);
+  p.innerHTML = '<section class="sys-card" style="padding:12px 14px"><div class="sv-tabs">' +
+    tabs.map(([k, label]) => '<button class="sv-tab' + (k === tab ? ' active' : '') + '" data-svtab="' + k + '">' + label + '</button>').join('') +
+    '</div></section>' + body;
+  p.querySelectorAll('[data-svtab]').forEach((b) => {
+    b.onclick = async () => {
+      state.serverTab = b.getAttribute('data-svtab');
+      localStorage.setItem('hc_servertab', state.serverTab);
+      await refreshServerData();
+      renderServerView();
+    };
+  });
+  bindServerActions(p, tab);
+}
+function renderServerMonitor(mon) {
+  if (!mon) return '<div class="sys-card"><div class="sys-loading">正在读取监控数据…</div></div>';
+  const mem = mon.mem || {}, disk = mon.disk || {};
+  const hist = mon.history || [];
+  const cpuText = (mon.cpu === null || mon.cpu === undefined) ? '—' : (mon.cpu + '%');
+  const freq = mon.cpu_freq_mhz ? ('频率 ' + mon.cpu_freq_mhz + ' MHz') : '';
+  const load = mon.load ? mon.load.map((x) => Number(x).toFixed(2)).join(' / ') : '—';
+  const notes = (mon.notes || {});
+  return '<section class="sys-card"><div class="sys-card-head">系统监控<span class="pill ok">' + (mon.cpus || '?') + ' 核</span></div>' +
+    '<div class="sv-grid">' +
+      '<div class="sv-metric"><div class="k">CPU</div><div class="v">' + cpuText + '</div><div class="s">' + escapeHtml(freq || '使用率不可用') + '</div></div>' +
+      '<div class="sv-metric"><div class="k">内存</div><div class="v">' + (mem.percent != null ? mem.percent + '%' : '—') + '</div><div class="s">' + fmtSize(mem.used || 0) + ' / ' + fmtSize(mem.total || 0) + '</div></div>' +
+      '<div class="sv-metric"><div class="k">磁盘（/）</div><div class="v">' + (disk.percent != null ? disk.percent + '%' : '—') + '</div><div class="s">' + fmtSize(disk.used || 0) + ' / ' + fmtSize(disk.total || 0) + '</div></div>' +
+      '<div class="sv-metric"><div class="k">负载</div><div class="v">' + escapeHtml(load) + '</div><div class="s">1 / 5 / 15 分钟</div></div>' +
+      '<div class="sv-metric"><div class="k">系统运行</div><div class="v" style="font-size:15px">' + fmtUptime(mon.uptime) + '</div><div class="s">可见进程 ' + (mon.processes || 0) + ' 个</div></div>' +
+      '<div class="sv-metric"><div class="k">环境</div><div class="v" style="font-size:15px">Python ' + escapeHtml(mon.python || '—') + '</div><div class="s">Node ' + (mon.node ? '已装' : '未装') + '</div></div>' +
+    '</div>' +
+    '<div class="sv-chart" style="margin-top:12px"><div class="sys-kv"><span>CPU 历史</span><span>最近 ' + hist.length + ' 个采样（30 秒一个）</span></div>' + svgSpark(hist.map((x) => x.cpu), '#3b82f6') + '</div>' +
+    '<div class="sv-chart" style="margin-top:10px"><div class="sys-kv"><span>内存历史</span><span>%</span></div>' + svgSpark(hist.map((x) => x.mem), '#22c55e') + '</div>' +
+    '<p class="sys-note">' + escapeHtml([notes.cpu, notes.temp, notes.net].filter(Boolean).join('；')) + '。每 30 秒采样一次，服务重启后历史清空。</p>' +
+    '<div class="sys-actions"><button class="btn" id="svRefresh">刷新</button></div></section>';
+}
+function renderServerTerminal() {
+  const quick = ['df -h', 'free -m', 'ls -lh /sdcard/我的云盘', 'du -sh /sdcard/我的云盘', 'tail -n 20 ~/.homecloud/daemon.log', 'cat /proc/loadavg', 'ps -ef | head'];
+  const out = state.termOut || '就绪。输入命令后回车或点「运行」。\n';
+  return '<section class="sys-card" style="display:flex;flex-direction:column;gap:10px">' +
+    '<div class="sys-card-head">在线终端<span class="pill err">管理员 · 谨慎</span></div>' +
+    '<div class="sv-term" id="svTermOut">' + escapeHtml(out) + '</div>' +
+    '<div class="sv-cmdrow">' +
+    '<input class="sys-input" id="svTermIn" placeholder="输入命令，回车运行（如 df -h）" autocomplete="off" spellcheck="false">' +
+    '<button class="btn primary" id="svTermRun"' + (state.termBusy ? ' disabled' : '') + '>' + (state.termBusy ? '运行中…' : '运行') + '</button>' +
+    '</div>' +
+    '<div class="sv-cmdrow">' + quick.map((c) => '<span class="sv-chip" data-svcmd="' + escapeHtml(c) + '">' + escapeHtml(c) + '</span>').join('') + '</div>' +
+    '<p class="sys-note">命令以云盘服务所在账户执行（当前是 root + proot 环境）；rm -rf /、mkfs、dd、shutdown/reboot 等危险命令会被拦下。每次最多运行 20 秒，输出保留最后 20000 字符。</p>' +
+    '</section>';
+}
+function renderServerCron(tasks) {
+  const rows = (tasks || []).map((t) => {
+    const sched = t.schedule_type === 'daily' ? ('每天 ' + t.daily_at) : ('每 ' + t.interval_minutes + ' 分钟');
+    const last = t.last_run ? (fmtTime(t.last_run) + ' · 退出码 ' + (t.last_code === null ? '—' : t.last_code) + ' · ' + (t.last_ms || 0) + 'ms') : '还没运行过';
+    return '<div class="sv-row"><div class="grow">' +
+      '<div><b>' + escapeHtml(t.name) + '</b> <span class="pill ' + (t.enabled ? 'ok' : 'off') + '">' + (t.enabled ? '启用' : '停用') + '</span>' +
+      (t.running ? ' <span class="pill err">运行中</span>' : '') + '</div>' +
+      '<div class="sv-sub">' + escapeHtml(sched) + ' · ' + escapeHtml(last) + '</div>' +
+      '<div class="sv-sub"><code>' + escapeHtml(t.command) + '</code></div>' +
+      (t.last_output ? '<pre class="sv-pre" style="margin-top:6px;max-height:120px">' + escapeHtml(t.last_output) + '</pre>' : '') +
+      '</div><div class="sys-actions" style="margin:0;flex:none">' +
+      '<button class="btn ghost sm" data-cron="run" data-id="' + escapeHtml(t.id) + '">运行</button>' +
+      '<button class="btn ghost sm" data-cron="toggle" data-id="' + escapeHtml(t.id) + '">' + (t.enabled ? '停用' : '启用') + '</button>' +
+      '<button class="btn ghost danger sm" data-cron="delete" data-id="' + escapeHtml(t.id) + '">删除</button>' +
+      '</div></div>';
+  }).join('') || '<p class="sys-note">还没有计划任务。</p>';
+  return '<section class="sys-card"><div class="sys-card-head">计划任务<span class="pill off">' + (tasks || []).length + ' 个</span></div>' +
+    '<div class="sv-row"><div class="grow">' +
+    '<div class="sys-actions" style="align-items:center;margin:0">' +
+    '<input class="sys-input" id="svCronName" placeholder="任务名，如 每天备份" style="max-width:150px">' +
+    '<input class="sys-input" id="svCronCmd" placeholder="命令，如 echo hello" style="flex:1;min-width:180px">' +
+    '</div>' +
+    '<div class="sys-actions" style="align-items:center;margin:8px 0 0">' +
+    '<select class="sys-input" id="svCronType" style="max-width:110px"><option value="interval">每隔</option><option value="daily">每天</option></select>' +
+    '<input class="sys-input" id="svCronInterval" type="number" min="1" value="60" style="max-width:90px" title="分钟">' +
+    '<span class="sv-sub" id="svCronUnit">分钟</span>' +
+    '<input class="sys-input" id="svCronDaily" type="time" value="03:00" style="max-width:120px;display:none">' +
+    '<button class="btn primary" id="svCronAdd">添加任务</button>' +
+    '</div>' +
+    '<p class="sys-note">没有 cron 环境，计划任务由云盘服务内置调度：每隔 N 分钟或每天某时刻执行 bash 命令；服务停着的时候不会跑。命令在云盘目录执行，最多 600 秒，输出保留最后 4000 字符。</p>' +
+    '</div></div>' + rows + '</section>';
+}
+function renderServerLogs(sd) {
+  const logs = sd.logs || [];
+  const opts = logs.map((l) => '<option value="' + escapeHtml(l.name) + '"' + (l.name === state.serverLogName ? ' selected' : '') + (l.exists ? '' : ' disabled') + '>' + escapeHtml(l.label || l.name) + ' (' + escapeHtml(l.name) + ')' + (l.exists ? ' · ' + fmtSize(l.size) : ' · 无') + '</option>').join('');
+  const log = sd.log || null;
+  const text = log ? ((log.lines || []).join('\n') || '（空）') : '（选择日志文件）';
+  return '<section class="sys-card"><div class="sys-card-head">日志中心<span class="pill off">' + logs.filter((l) => l.exists).length + ' 个文件</span></div>' +
+    '<div class="sv-cmdrow"><select class="sys-input" id="svLogFile" style="max-width:300px">' + opts + '</select>' +
+    '<button class="btn" id="svLogRefresh">刷新</button></div>' +
+    '<p class="sys-note">' + (log ? ('最后 ' + (log.lines || []).length + ' 行' + (log.truncated ? '（文件较大，只读了尾部）' : '')) : '') + '</p>' +
+    '<pre class="sv-pre" id="svLogOut">' + escapeHtml(text) + '</pre></section>';
+}
+function renderServerServices(sv) {
+  if (!sv) return '<div class="sys-card"><div class="sys-loading">正在读取服务状态…</div></div>';
+  const cloud = sv.cloud || {}, daemon = sv.daemon || {}, tun = sv.tunnel || {};
+  const tunOn = tun.state === 'running';
+  const tunCls = tunOn ? 'on' : (tun.state === 'error' ? 'err' : 'off');
+  const dav = 'http://' + location.hostname + ':' + (cloud.port || 8899) + '/webdav';
+  return '<section class="sys-card"><div class="sys-card-head">服务管理<span class="pill ok">云盘运行中</span></div>' +
+    '<div class="sv-row"><div class="grow"><div><span class="sv-dot on"></span><b>云盘服务</b> · v' + escapeHtml(cloud.version || '') + '</div>' +
+      '<div class="sv-sub">端口 ' + (cloud.port || '—') + ' · 已运行 ' + fmtUptime(cloud.uptime) + ' · 目录 ' + escapeHtml(cloud.root || '') + '</div></div>' +
+      '<div class="sys-actions" style="margin:0;flex:none"><button class="btn ghost sm" id="svRestart">重启云盘</button><button class="btn ghost danger sm" id="svStop">停止云盘</button></div></div>' +
+    '<div class="sv-row"><div class="grow"><div><span class="sv-dot ' + (daemon.running ? 'on' : 'off') + '"></span><b>守护进程</b> · ' + (daemon.running ? ('运行中 PID ' + daemon.pid) : '未运行') + '</div>' +
+      '<div class="sv-sub">开机自启：' + (daemon.autostart ? '已开启' : '未开启') + '（守护进程需要它才会常驻）</div></div>' +
+      '<div class="sys-actions" style="margin:0;flex:none"><button class="btn ghost sm" id="svDaemonStart"' + (daemon.running ? ' disabled' : '') + '>启动</button><button class="btn ghost sm" id="svDaemonStop"' + (daemon.running ? '' : ' disabled') + '>停止</button>' +
+      '<button class="btn ghost sm" id="svAutoToggle">' + (daemon.autostart ? '关自启' : '开自启') + '</button></div></div>' +
+    '<div class="sv-row"><div class="grow"><div><span class="sv-dot ' + tunCls + '"></span><b>内网穿透</b> · ' + escapeHtml(tun.state || '—') + (tunOn && tun.url ? ' · ' + escapeHtml(tun.url) : '') + '</div>' +
+      '<div class="sv-sub">' + (tunOn ? '公网地址已就绪' : escapeHtml(tun.error || '未开启')) + '</div></div>' +
+      '<div class="sys-actions" style="margin:0;flex:none"><button class="btn ghost sm" id="svTunnelStart"' + (tunOn ? ' disabled' : '') + '>启动</button><button class="btn ghost sm" id="svTunnelStop"' + (tunOn ? '' : ' disabled') + '>停止</button></div></div>' +
+    '<p class="sys-note">WebDAV 地址：' + escapeHtml(dav) + '；「重启云盘」需要守护进程在跑，否则会用后台小助手帮你重新拉起来（几秒后恢复）。</p></section>';
+}
+function renderServerComponents(list) {
+  const rows = (list || []).map((c) => {
+    const pill = c.installed ? '<span class="pill ok">已安装</span>' : (c.installing ? '<span class="pill err">安装中…</span>' : '<span class="pill off">未安装</span>');
+    const btn = c.installed ? '' : ('<button class="btn primary sm" data-comp="' + escapeHtml(c.id) + '"' + (c.installing ? ' disabled' : '') + '>' + (c.installing ? '安装中…' : '一键安装') + '</button>');
+    return '<div class="sv-row"><div class="grow"><div><b>' + escapeHtml(c.name) + '</b> ' + pill + ' <span class="sv-sub">（' + escapeHtml(c.bin) + ' · apt 包 ' + escapeHtml(c.pkg) + '）</span></div>' +
+      '<div class="sv-sub">' + escapeHtml(c.desc) + (c.installed && c.version ? ' · ' + escapeHtml(c.version) : '') + '</div>' +
+      (c.install_output ? '<pre class="sv-pre" style="margin-top:6px;max-height:140px">' + escapeHtml(c.install_output) + '</pre>' : '') +
+      '</div><div class="sys-actions" style="margin:0;flex:none">' + btn + '</div></div>';
+  }).join('') || '<p class="sys-note">没有可安装的组件。</p>';
+  return '<section class="sys-card"><div class="sys-card-head">组件商店<span class="pill off">apt 一键装</span></div>' +
+    rows + '<p class="sys-note">安装用系统 apt-get（需要网络，可能要等几十秒到几分钟）；装完后离线下载 BT、解压 7z/rar 等马上可用。这是手机上的 proot Ubuntu，装的包只影响这个环境。</p></section>';
+}
+function renderServerPorts(ports) {
+  const rows = (ports || []).map((p) => '<div class="sv-row"><div class="grow"><div><span class="sv-dot ' + (p.open ? 'on' : 'off') + '"></span><b>' + escapeHtml(p.label || p.key) + '</b> · 端口 ' + p.port + '</div>' +
+    '<div class="sv-sub">' + (p.open ? '监听中' : '未监听') + '</div></div></div>').join('') || '<p class="sys-note">没有端口数据。</p>';
+  return '<section class="sys-card"><div class="sys-card-head">端口 / 连接<span class="pill off">' + (ports || []).length + ' 个</span></div>' +
+    rows +
+    '<div class="sv-cmdrow" style="margin-top:8px"><input class="sys-input" id="svPortProbe" type="number" min="1" max="65535" placeholder="探测自定义端口，如 8899" value="' + escapeHtml(state.serverPortProbe || '') + '"><button class="btn" id="svPortGo">探测</button></div>' +
+    '<p class="sys-note">当前环境（proot）里 ss/netlink 权限受限读不到完整端口表，所以这里显示常见服务端口的探测结果（127.0.0.1 连接测试），也可以手动探测任意端口。</p></section>';
+}
+function bindServerActions(p, tab) {
+  const post = async (path, body, okMsg) => {
+    try {
+      const j = await api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      if (okMsg) toast(okMsg, 'ok');
+      return j;
+    } catch (e) { toast(e.message, 'err'); return null; }
+  };
+  if (tab === 'monitor') {
+    const btn = $('svRefresh');
+    if (btn) btn.onclick = async () => { await refreshServerData(); renderServerView(); };
+  } else if (tab === 'terminal') {
+    const run = async () => {
+      const inp = $('svTermIn');
+      if (!inp || state.termBusy) return;
+      const cmd = inp.value.trim();
+      if (!cmd) return;
+      state.termBusy = true;
+      state.termOut = (state.termOut || '') + '$ ' + cmd + '\n';
+      const out = $('svTermOut');
+      if (out) { out.textContent = state.termOut + '运行中…'; out.scrollTop = out.scrollHeight; }
+      inp.value = '';
+      try {
+        const j = await api(API + '/server/terminal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command: cmd }) });
+        state.termOut += (j.output || '') + (j.code === 0 ? '' : ('\n[退出码 ' + j.code + ' · ' + (j.ms || 0) + 'ms]')) + '\n';
+      } catch (e) {
+        state.termOut += '[错误] ' + e.message + '\n';
+      }
+      state.termBusy = false;
+      renderServerView();
+      const ni = $('svTermIn'); if (ni) ni.focus();
+      const o2 = $('svTermOut'); if (o2) o2.scrollTop = o2.scrollHeight;
+    };
+    const btn = $('svTermRun'); if (btn) btn.onclick = run;
+    const inp = $('svTermIn');
+    if (inp) inp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); run(); } });
+    p.querySelectorAll('[data-svcmd]').forEach((chip) => {
+      chip.onclick = async () => { const i = $('svTermIn'); if (i) i.value = chip.getAttribute('data-svcmd'); await run(); };
+    });
+    const o = $('svTermOut'); if (o) o.scrollTop = o.scrollHeight;
+  } else if (tab === 'cron') {
+    const typeSel = $('svCronType'), intervalIn = $('svCronInterval'), dailyIn = $('svCronDaily'), unit = $('svCronUnit');
+    if (typeSel && intervalIn && dailyIn) {
+      const sync = () => {
+        const daily = typeSel.value === 'daily';
+        dailyIn.style.display = daily ? '' : 'none';
+        intervalIn.style.display = daily ? 'none' : '';
+        if (unit) unit.style.display = daily ? 'none' : '';
+      };
+      typeSel.onchange = sync; sync();
+    }
+    const addBtn = $('svCronAdd');
+    if (addBtn) addBtn.onclick = async () => {
+      const name = ($('svCronName') || {}).value || '';
+      const command = ($('svCronCmd') || {}).value || '';
+      const type = ($('svCronType') || {}).value || 'interval';
+      const interval = Number(($('svCronInterval') || {}).value || 60);
+      const daily = ($('svCronDaily') || {}).value || '03:00';
+      if (!command.trim()) { toast('请输入命令', 'err'); return; }
+      const j = await post(API + '/server/cron', { action: 'create', name, command, schedule_type: type, interval_minutes: interval, daily_at: daily, enabled: true }, '已添加计划任务');
+      if (j) { await refreshServerData(); renderServerView(); }
+    };
+    p.querySelectorAll('[data-cron]').forEach((btn) => {
+      btn.onclick = async () => {
+        const action = btn.getAttribute('data-cron');
+        const id = btn.getAttribute('data-id');
+        if (action === 'delete') {
+          const ok = await dialogConfirm({ title: '删除计划任务？', message: '删除后不会再自动运行。', okText: '删除', danger: true });
+          if (!ok) return;
+          const j = await post(API + '/server/cron', { action: 'delete', id }, '已删除');
+          if (j) { await refreshServerData(); renderServerView(); }
+        } else if (action === 'run') {
+          const j = await post(API + '/server/cron', { action: 'run', id }, '已开始运行');
+          if (j) setTimeout(async () => { if (state.view === 'server' && state.serverTab === 'cron') { await refreshServerData(); renderServerView(); } }, 1200);
+        } else if (action === 'toggle') {
+          const task = ((state.serverData || {}).tasks || []).find((t) => t.id === id) || {};
+          const j = await post(API + '/server/cron', { action: 'toggle', id, enabled: !task.enabled }, task.enabled ? '已停用' : '已启用');
+          if (j) { await refreshServerData(); renderServerView(); }
+        }
+      };
+    });
+  } else if (tab === 'logs') {
+    const sel = $('svLogFile');
+    if (sel) sel.onchange = async () => { state.serverLogName = sel.value; await refreshServerData(); renderServerView(); };
+    const btn = $('svLogRefresh'); if (btn) btn.onclick = async () => { await refreshServerData(); renderServerView(); };
+  } else if (tab === 'services') {
+    const restart = $('svRestart');
+    if (restart) restart.onclick = async () => {
+      const ok = await dialogConfirm({ title: '重启云盘服务？', message: '页面会断几秒，服务自动恢复后会自动刷新。', okText: '重启' });
+      if (!ok) return;
+      const j = await post(API + '/server/service', { action: 'restart_server' });
+      if (j) { toast(j.message || '正在重启…', 'ok'); setTimeout(() => { location.reload(); }, 12000); }
+    };
+    const stop = $('svStop');
+    if (stop) stop.onclick = async () => {
+      const ok = await dialogConfirm({ title: '停止云盘服务？', message: '停止后网页就打不开了，需要用 App 插件或终端重新启动。', okText: '停止', danger: true });
+      if (!ok) return;
+      await post(API + '/server/service', { action: 'stop_server' });
+      toast('已停止云盘服务', 'ok');
+    };
+    const bindSvc = (id, action, okMsg) => {
+      const b = $(id); if (!b) return;
+      b.onclick = async () => { const j = await post(API + '/server/service', { action }, okMsg); if (j) { await refreshServerData(); renderServerView(); } };
+    };
+    bindSvc('svDaemonStart', 'daemon_start', '守护进程已启动');
+    bindSvc('svDaemonStop', 'daemon_stop', '守护进程已停止');
+    bindSvc('svTunnelStart', 'tunnel_start', '正在启动内网穿透…');
+    bindSvc('svTunnelStop', 'tunnel_stop', '已停止内网穿透');
+    const auto = $('svAutoToggle');
+    if (auto) auto.onclick = async () => {
+      const cur = ((state.serverData || {}).services || {}).daemon || {};
+      const action = cur.autostart ? 'autostart_off' : 'autostart_on';
+      const j = await post(API + '/server/service', { action }, action === 'autostart_on' ? '已开启开机自启' : '已关闭开机自启');
+      if (j) { await refreshServerData(); renderServerView(); }
+    };
+  } else if (tab === 'components') {
+    p.querySelectorAll('[data-comp]').forEach((btn) => {
+      btn.onclick = async () => {
+        const j = await post(API + '/server/component', { name: btn.getAttribute('data-comp') }, '已开始安装，完成后会自动刷新');
+        if (j) { await refreshServerData(); renderServerView(); }
+      };
+    });
+  } else if (tab === 'ports') {
+    const go = $('svPortGo');
+    if (go) go.onclick = async () => {
+      state.serverPortProbe = (($('svPortProbe') || {}).value || '').trim();
+      await refreshServerData(); renderServerView();
+    };
+  }
 }
 
 /* ---------------- 手机备份 ---------------- */
@@ -1814,6 +2199,7 @@ function renderToolbar() {
       : (isShares ? ('共 ' + n + ' 个分享链接')
         : (state.view === 'trash' ? ('回收站 · ' + n + ' 项') : ('共 ' + n + ' 项')))));
   if (state.view === 'backup') $('countText').textContent = '手机备份';
+  if (state.view === 'server') $('countText').textContent = '服务器';
   $('btnClearTrash').hidden = state.view !== 'trash';
   const fileView = ['all', 'image', 'video', 'doc'].includes(state.view);
   const canBatch = fileView && state.entries.length > 0 && !(state.me && state.me.readonly);
@@ -1825,10 +2211,10 @@ function renderToolbar() {
   $('btnRestoreSel').hidden = !hasSel;
   $('btnPurgeSel').hidden = !hasSel;
   $('btnNewFolder').hidden = state.view !== 'all' || !!state.search || !!(state.me && state.me.readonly);
-  $('btnUpload').hidden = isShares || isSys || isTasks || state.view === 'backup' || !!(state.me && state.me.readonly);
+  $('btnUpload').hidden = isShares || isSys || isTasks || state.view === 'backup' || state.view === 'server' || !!(state.me && state.me.readonly);
   const chkWrap = $('checkAll').closest('.chk');
-  if (chkWrap) chkWrap.hidden = isShares || isSys || isTasks || state.view === 'backup';
-  $('viewToggle').hidden = isShares || isSys || isTasks || state.view === 'backup';
+  if (chkWrap) chkWrap.hidden = isShares || isSys || isTasks || state.view === 'backup' || state.view === 'server';
+  $('viewToggle').hidden = isShares || isSys || isTasks || state.view === 'backup' || state.view === 'server';
   const th = $('tableHead');
   if (th) {
     const cs = th.querySelector('.col-size');
