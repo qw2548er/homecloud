@@ -55,7 +55,7 @@ BSHARES_FILE = ".bshares.json"
 GUESTS_FILE = ".guests.json"
 GUEST_DIR = "访客备份"
 CHUNK = 1 << 20
-VERSION = "3.0.0"
+VERSION = "3.0.1"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -4117,7 +4117,10 @@ class Handler(BaseHTTPRequestHandler):
         httpd = self.server
         settings = load_settings()
         tunnel = getattr(httpd, "tunnel", None)
-        tun = tunnel.status() if tunnel is not None else {}
+        try:
+            tun = tunnel.status() if tunnel is not None else {}
+        except Exception as e:
+            tun = {"state": "error", "error": str(e)[:200]}
         pid = syspanel.daemon_pid()
         port = int(getattr(tunnel, "port", 8899) or 8899)
         return {
@@ -4163,24 +4166,48 @@ class Handler(BaseHTTPRequestHandler):
             return self.ok(services=self.server_service_status())
         if action in ("autostart_on", "autostart_off"):
             settings["autostart"] = action == "autostart_on"
+            # 先写盘再拉守护进程：否则新守护进程读到旧的 autostart=false 会立刻退出
+            save_settings(settings)
             if action == "autostart_on" and not syspanel.daemon_pid():
                 try:
                     syspanel.start_daemon()
                     time.sleep(0.8)
                 except Exception:
                     pass
-            save_settings(settings)
             return self.ok(services=self.server_service_status())
         if action == "restart_server":
-            if syspanel.daemon_pid():
-                syspanel.schedule_self_exit()
+            if syspanel.daemon_pid() and settings.get("autostart"):
+                self.restart_server_soon()
                 return self.ok(restarting=True, message="守护进程会在 10 秒内重新拉起")
             syspanel.spawn_restart_helper(port, self.cloud.root, bool(settings.get("autostart")))
-            syspanel.schedule_self_exit()
+            self.restart_server_soon()
             return self.ok(restarting=True, message="正在重启，几秒后自动恢复")
         if action == "stop_server":
             return self.stop_server_soon()
         raise ValueError("action 不合法")
+
+    def restart_server_soon(self):
+        """重启云盘服务（不动守护进程）：先关隧道再关 HTTP，由守护进程或后台助手重新拉起。"""
+        httpd = self.server
+
+        def _run():
+            time.sleep(0.35)
+            try:
+                tunnel = getattr(httpd, "tunnel", None)
+                if tunnel is not None:
+                    tunnel.stop()
+            except Exception:
+                pass
+            try:
+                httpd.shutdown()
+            except Exception:
+                try:
+                    os.kill(os.getpid(), signal.SIGTERM)
+                except Exception:
+                    os._exit(0)
+            os._exit(0)
+
+        threading.Thread(target=_run, daemon=True).start()
 
     def stop_server_soon(self):
         """停止云盘服务：先停守护进程（防止被拉起），再关隧道、关 HTTP 服务并退出。"""

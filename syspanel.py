@@ -36,20 +36,28 @@ LOG_FILES = [
 COMPONENTS = [
     {"id": "aria2", "bin": "aria2c", "pkg": "aria2", "name": "aria2", "desc": "BT / 磁力离线下载"},
     {"id": "7zip", "bin": "7z", "pkg": "p7zip-full", "name": "7-Zip", "desc": "解压 .7z 压缩包"},
-    {"id": "unrar", "bin": "unrar", "pkg": "unrar", "name": "unrar", "desc": "解压 .rar 压缩包"},
+    {"id": "unrar", "bin": "unrar", "pkg": "unrar", "alt": "unrar-free", "name": "unrar", "desc": "解压 .rar 压缩包"},
     {"id": "ffmpeg", "bin": "ffmpeg", "pkg": "ffmpeg", "name": "FFmpeg", "desc": "音视频工具（预留）"},
 ]
 
 DANGER_PATTERNS = [
-    r"rm\s+-[a-zA-Z]*r[a-zA-Z]*f?[a-zA-Z]*\s+/(\s|$)",
-    r"rm\s+-[a-zA-Z]*f[a-zA-Z]*r?[a-zA-Z]*\s+/(\s|$)",
-    r"rm\s+-rf?\s+/\*",
+    # rm 带任意参数组合（含 --recursive --force）删根目录 / 根目录通配
+    r"\brm\s+(?:--?[a-zA-Z-]+\s+)+/\s*(?:\*|\s|$|[;&|])",
+    r"\brm\s+.*--no-preserve-root\b",
     r"\bmkfs(\.\w+)?\b",
-    r"\bdd\s+if=",
-    r"\bshutdown\b",
-    r"\breboot\b",
+    r"(?:^|[;&|]\s*|\bsudo\s+)\s*dd\s+if=",
+    r"(?:^|[;&|]\s*|\bsudo\s+)\s*(?:shutdown|reboot)\b",
     r":\(\)\s*\{\s*:\|:&\s*\};:",
+    r"\bfind\s+/\s+.*-delete\b",
+    r">\s*/dev/(?:sd[a-z]|block/|mmcblk)",
+    r"\bchmod\s+-R\s+0*000\s+/",
 ]
+
+
+def is_dangerous(command):
+    """尽力而为的危险命令拦截（管理员仍应谨慎操作）。"""
+    text = command if isinstance(command, str) else str(command or "")
+    return any(re.search(pat, text) for pat in DANGER_PATTERNS)
 
 _hist = deque(maxlen=120)
 _hist_lock = threading.Lock()
@@ -217,12 +225,44 @@ def _tail(text, limit=4000):
     return text[-limit:]
 
 
+def _run_shell(command, timeout, cwd=None):
+    """独立进程组跑 bash；超时把整组子进程杀掉，避免留下孤儿进程。"""
+    proc = subprocess.Popen(
+        ["bash", "-c", command or ""], cwd=cwd or APP_DIR,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        start_new_session=True)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+        return proc.returncode, (out or "") + (err or ""), False
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        try:
+            out, err = proc.communicate(timeout=5)
+        except Exception:
+            out, err = "", ""
+        return -1, (out or "") + (err or ""), True
+
+
 def _load_cron():
     try:
         with open(CRON_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
         return data if isinstance(data, list) else []
+    except FileNotFoundError:
+        return []
     except Exception:
+        # 文件坏了先留个副本，避免下一次保存把原内容彻底覆盖
+        try:
+            if os.path.isfile(CRON_FILE):
+                shutil.copyfile(CRON_FILE, CRON_FILE + ".corrupt-" + str(int(time.time())))
+        except Exception:
+            pass
         return []
 
 
@@ -305,6 +345,8 @@ def create_cron(data):
     }
     with _cron_lock:
         tasks = _load_cron()
+        if len(tasks) >= 100:
+            raise ValueError("计划任务最多 100 个")
         tasks.append(task)
         _save_cron(tasks)
     return _public_task(task)
@@ -342,26 +384,13 @@ def delete_cron(task_id):
         _save_cron(keep)
 
 
-def _run_cron_worker(task_id):
-    with _cron_lock:
-        tasks = _load_cron()
-        task = next((t for t in tasks if t.get("id") == task_id), None)
-        command = task.get("command") if task else ""
-        if task is None:
-            return
-        if task.get("running"):
-            raise ValueError("任务正在运行")
-        task["running"] = True
-        _save_cron(tasks)
+def _run_cron_task(task_id, command):
     start = time.time()
     code, out = -1, ""
     try:
-        proc = subprocess.run(["bash", "-c", command or ""], cwd=APP_DIR,
-                              capture_output=True, text=True, timeout=600)
-        code = proc.returncode
-        out = (proc.stdout or "") + (proc.stderr or "")
-    except subprocess.TimeoutExpired:
-        out = "命令超时（超过 600 秒）"
+        code, out, timed_out = _run_shell(command or "", 600)
+        if timed_out:
+            out = (out + ("\n" if out else "") + "命令超时（超过 600 秒）")
     except Exception as e:
         out = "运行失败：%s" % e
     ms = int((time.time() - start) * 1000)
@@ -378,6 +407,7 @@ def _run_cron_worker(task_id):
 
 
 def run_cron(task_id, wait=False):
+    # 先在锁里占住 running，再起线程：避免手动运行和定时调度同时通过检查
     with _cron_lock:
         tasks = _load_cron()
         task = next((t for t in tasks if t.get("id") == task_id), None)
@@ -385,10 +415,13 @@ def run_cron(task_id, wait=False):
             raise ValueError("任务不存在")
         if task.get("running"):
             raise ValueError("任务正在运行")
+        task["running"] = True
+        command = task.get("command") or ""
+        _save_cron(tasks)
     if wait:
-        _run_cron_worker(task_id)
+        _run_cron_task(task_id, command)
     else:
-        threading.Thread(target=_run_cron_worker, args=(task_id,), daemon=True).start()
+        threading.Thread(target=_run_cron_task, args=(task_id, command), daemon=True).start()
 
 
 def _cron_due(task, now):
@@ -430,25 +463,22 @@ def run_terminal(command, timeout=20):
     cmd = str(command or "").strip()
     if not cmd:
         raise ValueError("请输入命令")
-    for pat in DANGER_PATTERNS:
-        if re.search(pat, cmd):
-            raise ValueError("这个命令太危险，已被拦下")
+    if is_dangerous(cmd):
+        raise ValueError("这个命令太危险，已被拦下")
     try:
         timeout = max(2, min(30, int(timeout)))
     except (TypeError, ValueError):
         timeout = 20
     start = time.time()
     try:
-        proc = subprocess.run(["bash", "-c", cmd], cwd=APP_DIR,
-                              capture_output=True, text=True, timeout=timeout)
-        code = proc.returncode
-        out = (proc.stdout or "") + (proc.stderr or "")
-    except subprocess.TimeoutExpired:
-        code = -1
-        out = "命令超时（超过 %d 秒）" % timeout
+        code, out, timed_out = _run_shell(cmd, timeout)
     except Exception as e:
         raise ValueError("执行失败：%s" % e)
-    return {"code": code, "output": _tail(out, 20000), "ms": int((time.time() - start) * 1000)}
+    if timed_out:
+        code = -1
+        out = (out + ("\n" if out else "") + "命令超时（超过 %d 秒）" % timeout)
+    return {"code": code, "output": _tail(out, 20000),
+            "ms": int((time.time() - start) * 1000), "timed_out": timed_out}
 
 
 # ------------------------------------------------------------------ 日志
@@ -479,7 +509,8 @@ def read_log(name, tail=200):
     except (TypeError, ValueError):
         tail = 200
     size = os.path.getsize(p)
-    read_bytes = min(max(tail * 300, 8192), 512 * 1024, size)
+    # 按每行最多 1KB 估一个足够大的尾部窗口，单行很长的 JSON 日志也不会少返回行
+    read_bytes = min(max(tail * 1024, 64 * 1024), 2 * 1024 * 1024, size)
     with open(p, "rb") as f:
         f.seek(max(0, size - read_bytes))
         data = f.read()
@@ -601,6 +632,8 @@ def install_component(name):
         raise ValueError("组件不存在")
     if shutil.which(comp["bin"]):
         return {"already": True}
+    if not shutil.which("apt-get"):
+        raise ValueError("当前系统没有 apt-get，无法一键安装")
     with _install_lock:
         if any(v.get("running") for v in _install_state.values()):
             raise ValueError("已有组件正在安装")
@@ -608,28 +641,42 @@ def install_component(name):
                                       "output": "准备安装 %s…" % comp["pkg"],
                                       "started": int(time.time())}
 
+    pkgs = [comp["pkg"]]
+    if comp.get("alt"):
+        pkgs.append(comp["alt"])
+
     def _worker():
         output = ""
         ok = False
         env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
+
+        def run_apt(args, limit=300):
+            proc = subprocess.run(["apt-get"] + args, capture_output=True, text=True,
+                                  timeout=limit, env=env)
+            return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+
         try:
-            cmd = ["apt-get", "install", "-y", "-qq", comp["pkg"]]
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300, env=env)
-            output = (proc.stdout or "") + (proc.stderr or "")
-            ok = proc.returncode == 0 and bool(shutil.which(comp["bin"]))
+            for pkg in pkgs:
+                code, text = run_apt(["install", "-y", "-qq", pkg])
+                output += "\n$ apt-get install %s\n%s" % (pkg, text)
+                if code == 0 and shutil.which(comp["bin"]):
+                    ok = True
+                    break
             if not ok:
-                up = subprocess.run(["apt-get", "update", "-qq"], capture_output=True, text=True,
-                                    timeout=180, env=env)
-                output += "\n" + (up.stdout or "") + (up.stderr or "")
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300, env=env)
-                output += "\n" + (proc.stdout or "") + (proc.stderr or "")
-                ok = proc.returncode == 0 and bool(shutil.which(comp["bin"]))
+                code, text = run_apt(["update", "-qq"], 180)
+                output += "\n$ apt-get update\n" + text
+                for pkg in pkgs:
+                    code, text = run_apt(["install", "-y", "-qq", pkg])
+                    output += "\n$ apt-get install %s\n%s" % (pkg, text)
+                    if code == 0 and shutil.which(comp["bin"]):
+                        ok = True
+                        break
         except Exception as e:
             output += "\n安装失败：%s" % e
             ok = False
         with _install_lock:
             _install_state[comp["id"]] = {"running": False, "ok": ok,
-                                          "output": _tail(output, 3000),
+                                          "output": _tail(output, 4000),
                                           "started": int(time.time())}
 
     threading.Thread(target=_worker, daemon=True).start()
@@ -646,11 +693,36 @@ def _probe(port, timeout=0.4):
         return False
 
 
+def _engine_port():
+    url = os.environ.get("DSH_WEB_URL") or os.environ.get("DSH_URL") or ""
+    m = re.search(r":(\d+)(?:/|$)", url)
+    if m:
+        try:
+            p = int(m.group(1))
+            if 0 < p < 65536:
+                return p
+        except ValueError:
+            pass
+    return 3080
+
+
+def _pool_port():
+    p = os.path.join(os.path.expanduser("~"), ".dsh", "modelscope-pool", "config.json")
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            port = int((json.load(f) or {}).get("port") or 0)
+        if 0 < port < 65536:
+            return port
+    except Exception:
+        pass
+    return 8901
+
+
 def list_ports(cloud_port=8899, extra=None):
     known = [
         ("cloud", "云盘网页", int(cloud_port)),
-        ("engine", "DSH 引擎", 3080),
-        ("pool", "魔搭 Key 池", 8901),
+        ("engine", "DSH 引擎", _engine_port()),
+        ("pool", "魔搭 Key 池", _pool_port()),
         ("webdav", "WebDAV", int(cloud_port)),
     ]
     out = []

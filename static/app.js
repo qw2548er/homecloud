@@ -349,6 +349,8 @@ function render() {
   const isTasks = state.view === 'offline';
   const isBackup = state.view === 'backup';
   const isServer = state.view === 'server';
+  const searchBox = $('searchInput') ? $('searchInput').closest('.search') : null;
+  if (searchBox) searchBox.style.display = isServer ? 'none' : '';
   $('sysPage').hidden = !isSys;
   $('taskPage').hidden = !isTasks;
   const bpPage = $('backupPage');
@@ -739,6 +741,10 @@ async function refreshServerData() {
   try {
     if (tab === 'monitor') {
       sd.monitor = (await api(API + '/server/monitor')).monitor;
+    } else if (tab === 'terminal') {
+      if (!sd.services) {
+        try { sd.services = (await api(API + '/server/services')).services; } catch (e) {}
+      }
     } else if (tab === 'cron') {
       sd.tasks = (await api(API + '/server/cron')).tasks || [];
     } else if (tab === 'logs') {
@@ -768,7 +774,7 @@ function startServerPoll() {
     const ae = document.activeElement;
     if (ae && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ae.tagName)) return;
     const tab = state.serverTab;
-    const key = tab === 'monitor' ? 'monitor' : (tab === 'services' ? 'services' : (tab === 'components' ? 'components' : ''));
+    const key = tab === 'monitor' ? 'monitor' : (tab === 'services' ? 'services' : (tab === 'components' ? 'components' : (tab === 'cron' ? 'tasks' : '')));
     if (!key) return;
     if (state.termBusy) return;
     const page = $('serverPage');
@@ -784,12 +790,24 @@ function startServerPoll() {
 function stopServerPoll() {
   if (state.serverTimer) { clearInterval(state.serverTimer); state.serverTimer = null; }
 }
+function waitServerReload(tries) {
+  const left = tries === undefined ? 30 : tries;
+  setTimeout(async () => {
+    try {
+      const r = await fetch(API + '/ping');
+      if (r.ok) { location.reload(); return; }
+    } catch (e) {}
+    if (left > 0) waitServerReload(left - 1);
+    else toast('服务还没恢复，请稍后手动刷新页面', 'err');
+  }, 1500);
+}
 function renderServerView() {
   const p = $('serverPage');
   if (!p) return;
   const sd = state.serverData || {};
-  const tab = state.serverTab || 'monitor';
+  let tab = state.serverTab || 'monitor';
   const tabs = [['monitor', '监控'], ['terminal', '终端'], ['cron', '计划任务'], ['logs', '日志'], ['services', '服务'], ['components', '组件'], ['ports', '端口']];
+  if (!tabs.some((x) => x[0] === tab)) { tab = 'monitor'; state.serverTab = tab; }
   let body = '';
   if (tab === 'monitor') body = renderServerMonitor(sd.monitor);
   else if (tab === 'terminal') body = renderServerTerminal();
@@ -834,7 +852,10 @@ function renderServerMonitor(mon) {
     '<div class="sys-actions"><button class="btn" id="svRefresh">刷新</button></div></section>';
 }
 function renderServerTerminal() {
-  const quick = ['df -h', 'free -m', 'ls -lh /sdcard/我的云盘', 'du -sh /sdcard/我的云盘', 'tail -n 20 ~/.homecloud/daemon.log', 'cat /proc/loadavg', 'ps -ef | head'];
+  const svc = (state.serverData || {}).services || {};
+  const rootPath = (svc.cloud && svc.cloud.root) || '/sdcard/我的云盘';
+  const qroot = "'" + rootPath.replace(/'/g, "'\\''") + "'";
+  const quick = ['df -h', 'free -m', 'ls -lh ' + qroot, 'du -sh ' + qroot, 'tail -n 20 ~/.homecloud/daemon.log', 'cat /proc/loadavg', 'ps -ef | head'];
   const out = state.termOut || '就绪。输入命令后回车或点「运行」。\n';
   return '<section class="sys-card" style="display:flex;flex-direction:column;gap:10px">' +
     '<div class="sys-card-head">在线终端<span class="pill err">管理员 · 谨慎</span></div>' +
@@ -902,7 +923,7 @@ function renderServerServices(sv) {
       '<div class="sys-actions" style="margin:0;flex:none"><button class="btn ghost sm" id="svRestart">重启云盘</button><button class="btn ghost danger sm" id="svStop">停止云盘</button></div></div>' +
     '<div class="sv-row"><div class="grow"><div><span class="sv-dot ' + (daemon.running ? 'on' : 'off') + '"></span><b>守护进程</b> · ' + (daemon.running ? ('运行中 PID ' + daemon.pid) : '未运行') + '</div>' +
       '<div class="sv-sub">开机自启：' + (daemon.autostart ? '已开启' : '未开启') + '（守护进程需要它才会常驻）</div></div>' +
-      '<div class="sys-actions" style="margin:0;flex:none"><button class="btn ghost sm" id="svDaemonStart"' + (daemon.running ? ' disabled' : '') + '>启动</button><button class="btn ghost sm" id="svDaemonStop"' + (daemon.running ? '' : ' disabled') + '>停止</button>' +
+      '<div class="sys-actions" style="margin:0;flex:none"><button class="btn ghost sm" id="svDaemonStart"' + (daemon.running || !daemon.autostart ? ' disabled' : '') + '>启动</button><button class="btn ghost sm" id="svDaemonStop"' + (daemon.running ? '' : ' disabled') + '>停止</button>' +
       '<button class="btn ghost sm" id="svAutoToggle">' + (daemon.autostart ? '关自启' : '开自启') + '</button></div></div>' +
     '<div class="sv-row"><div class="grow"><div><span class="sv-dot ' + tunCls + '"></span><b>内网穿透</b> · ' + escapeHtml(tun.state || '—') + (tunOn && tun.url ? ' · ' + escapeHtml(tun.url) : '') + '</div>' +
       '<div class="sv-sub">' + (tunOn ? '公网地址已就绪' : escapeHtml(tun.error || '未开启')) + '</div></div>' +
@@ -953,7 +974,10 @@ function bindServerActions(p, tab) {
       inp.value = '';
       try {
         const j = await api(API + '/server/terminal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command: cmd }) });
-        state.termOut += (j.output || '') + (j.code === 0 ? '' : ('\n[退出码 ' + j.code + ' · ' + (j.ms || 0) + 'ms]')) + '\n';
+        const output = j.output || '';
+        state.termOut += output;
+        if (output && !output.endsWith('\n')) state.termOut += '\n';
+        if (j.code !== 0) state.termOut += '[退出码 ' + j.code + ' · ' + (j.ms || 0) + 'ms]\n';
       } catch (e) {
         state.termOut += '[错误] ' + e.message + '\n';
       }
@@ -1020,7 +1044,7 @@ function bindServerActions(p, tab) {
       const ok = await dialogConfirm({ title: '重启云盘服务？', message: '页面会断几秒，服务自动恢复后会自动刷新。', okText: '重启' });
       if (!ok) return;
       const j = await post(API + '/server/service', { action: 'restart_server' });
-      if (j) { toast(j.message || '正在重启…', 'ok'); setTimeout(() => { location.reload(); }, 12000); }
+      if (j) { toast(j.message || '正在重启…', 'ok'); waitServerReload(30); }
     };
     const stop = $('svStop');
     if (stop) stop.onclick = async () => {
@@ -2171,6 +2195,8 @@ function renderStatus() {
   } else if (state.view === 'system') {
     const sys = state.system;
     left = sys ? ('我的云盘 v' + sys.version + ' · 端口 ' + sys.port) : '系统设置';
+  } else if (state.view === 'server') {
+    left = '服务器面板 · 本地管理';
   } else if (state.view === 'shares') {
     left = '共 ' + items.length + ' 个分享链接';
   } else if (state.view === 'trash') {
