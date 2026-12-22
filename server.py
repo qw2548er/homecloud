@@ -55,7 +55,7 @@ BSHARES_FILE = ".bshares.json"
 GUESTS_FILE = ".guests.json"
 GUEST_DIR = "访客备份"
 CHUNK = 1 << 20
-VERSION = "3.0.1"
+VERSION = "3.1.0"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -639,6 +639,7 @@ def system_status(httpd):
             "platform": platform.system(),
         },
         "tunnel": httpd.tunnel.status(),
+        "trash_days": int(settings.get("trash_days") or 0),
         "auth": {"enabled": bool(httpd.cloud.auth and httpd.cloud.auth.enabled()),
                  "multi_user": bool(httpd.cloud.auth and httpd.cloud.auth.multi_user())},
         "settings_dir": SETTINGS_DIR,
@@ -1188,6 +1189,17 @@ def backup_loop(cloud):
         except Exception:
             pass
         time.sleep(30)
+
+
+def trash_auto_loop(cloud):
+    while True:
+        try:
+            days = int(load_settings().get("trash_days") or 0)
+            if days > 0:
+                cloud.purge_old_trash(days)
+        except Exception:
+            pass
+        time.sleep(1800)
 
 
 def backup_update(data, cloud):
@@ -1878,6 +1890,63 @@ class Cloud:
         self._usage_cache = None
         return moved
 
+    def transfer_many(self, rels, dest_rel, mode="copy"):
+        """把文件/文件夹复制或移动到目标文件夹；重名自动编号，逐个校验后执行。"""
+        if mode not in ("copy", "move"):
+            raise ValueError("操作不支持")
+        dest_abs, _dest_norm = self.safe(dest_rel)
+        if not os.path.isdir(dest_abs):
+            raise ValueError("目标文件夹不存在")
+        items = []
+        seen = set()
+        for rel in rels:
+            abs_p, rel_norm = self.safe(rel)
+            if not rel_norm:
+                raise ValueError("不能复制或移动云盘根目录")
+            if rel_norm in seen:
+                continue
+            seen.add(rel_norm)
+            if not os.path.exists(abs_p):
+                raise ValueError("文件不存在：" + rel_norm)
+            if dest_abs == abs_p or dest_abs.startswith(abs_p + os.sep):
+                raise ValueError("不能把文件夹复制或移动到它自己里面")
+            if mode == "move" and os.path.dirname(abs_p) == dest_abs:
+                continue
+            items.append((abs_p, rel_norm))
+        # 同时选中父文件夹和里面的子项时，只处理父文件夹（先按层级浅到深排序）
+        items.sort(key=lambda pair: pair[1].count("/"))
+        kept, tops = [], []
+        for abs_p, rel_norm in items:
+            if any(rel_norm.startswith(t + "/") for t in tops):
+                continue
+            tops.append(rel_norm)
+            kept.append(abs_p)
+        n = 0
+        for abs_p in kept:
+            target = self.dedupe(dest_abs, os.path.basename(abs_p))
+            try:
+                if mode == "move":
+                    shutil.move(abs_p, target)
+                elif os.path.isdir(abs_p) and not os.path.islink(abs_p):
+                    shutil.copytree(abs_p, target, symlinks=True)
+                else:
+                    shutil.copy2(abs_p, target, follow_symlinks=False)
+                n += 1
+            except Exception as e:
+                if mode == "copy":
+                    try:
+                        if os.path.isdir(target) and not os.path.islink(target):
+                            shutil.rmtree(target, ignore_errors=True)
+                        elif os.path.exists(target):
+                            os.remove(target)
+                    except Exception:
+                        pass
+                self._usage_cache = None
+                prefix = ("已处理 %d 项后失败：" % n) if n else ""
+                raise ValueError(prefix + str(e))
+        self._usage_cache = None
+        return n
+
     def trash_items(self):
         items = []
         troot = self.trash_root()
@@ -1943,6 +2012,53 @@ class Cloud:
         for tid in os.listdir(troot):
             shutil.rmtree(os.path.join(troot, tid), ignore_errors=True)
         self._usage_cache = None
+
+    def purge_old_trash(self, days):
+        """清理超过 days 天的回收站条目（管理员和每个用户的 .trash 都清）。"""
+        try:
+            days = max(1, int(days))
+        except (TypeError, ValueError):
+            return 0
+        cutoff = time.time() - days * 86400
+        roots = [self._root]
+        try:
+            auth = self.auth
+            if auth is not None:
+                for u in auth.list_users():
+                    rel = str(u.get("root") or "")
+                    p = os.path.abspath(os.path.join(self._root, rel))
+                    if (p == self._root or p.startswith(self._root + os.sep)) and p not in roots:
+                        roots.append(p)
+        except Exception:
+            pass
+        removed = 0
+        for base in roots:
+            troot = os.path.join(base, TRASH)
+            if not os.path.isdir(troot):
+                continue
+            try:
+                names = os.listdir(troot)
+            except OSError:
+                continue
+            for tid in names:
+                tdir = os.path.join(troot, tid)
+                if not os.path.isdir(tdir):
+                    continue
+                deleted_at = 0
+                try:
+                    with open(os.path.join(tdir, "meta.json"), "r", encoding="utf-8") as f:
+                        deleted_at = int((json.load(f) or {}).get("deleted_at") or 0)
+                except Exception:
+                    try:
+                        deleted_at = int(os.path.getmtime(tdir))
+                    except OSError:
+                        continue
+                if deleted_at and deleted_at < cutoff:
+                    shutil.rmtree(tdir, ignore_errors=True)
+                    removed += 1
+        if removed:
+            self._usage_cache = None
+        return removed
 
     # ---------- 分享 ----------
     def shares_path(self):
@@ -3852,6 +3968,21 @@ class Handler(BaseHTTPRequestHandler):
                 data = self.read_json()
                 set_autostart(self.server, bool(data.get("enabled")))
                 return self.ok(autostart=system_status(self.server)["autostart"])
+            if path == "/api/system/trash":
+                self.require_admin()
+                data = self.read_json()
+                try:
+                    days = int(data.get("days") or 0)
+                except (TypeError, ValueError):
+                    raise ValueError("保留天数不合法")
+                if days < 0 or days > 3650:
+                    raise ValueError("保留天数要在 0 到 3650 之间")
+                settings = load_settings()
+                settings["trash_days"] = days
+                save_settings(settings)
+                if days > 0:
+                    threading.Thread(target=self.cloud.purge_old_trash, args=(days,), daemon=True).start()
+                return self.ok(trash_days=days)
             if path == "/api/system/root":
                 self.require_admin()
                 data = self.read_json()
@@ -4076,7 +4207,7 @@ class Handler(BaseHTTPRequestHandler):
                 result = backup_engine.restore_snapshot(settings.get("root") or "",
                                                          cfg.get("device") or "我的手机", sid, dest)
                 return self.ok(restore=result)
-            if path in ("/api/mkdir", "/api/rename", "/api/delete",
+            if path in ("/api/mkdir", "/api/rename", "/api/delete", "/api/transfer",
                         "/api/trash/restore", "/api/trash/purge", "/api/trash/empty"):
                 self.require_write()
                 data = self.read_json()
@@ -4091,6 +4222,16 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(rels, list):
                         raise ValueError("参数错误")
                     return self.ok(moved=self.cloud.delete_many([str(x) for x in rels]))
+                if path == "/api/transfer":
+                    paths = data.get("paths") or []
+                    if not isinstance(paths, list) or not paths:
+                        raise ValueError("请先选择要移动或复制的文件")
+                    mode = str(data.get("mode") or "copy")
+                    if mode not in ("copy", "move"):
+                        raise ValueError("操作不支持")
+                    dest = str(data.get("dest") or "")
+                    n = self.cloud.transfer_many([str(x) for x in paths], dest, mode)
+                    return self.ok(count=n, mode=mode)
                 if path == "/api/trash/restore":
                     ids = data.get("ids") or []
                     if not isinstance(ids, list):
@@ -4386,6 +4527,7 @@ def main():
     httpd.tunnel = TunnelManager(args.port)
     httpd.tasks = TaskCenter(cloud)
     threading.Thread(target=backup_loop, args=(cloud,), daemon=True).start()
+    threading.Thread(target=trash_auto_loop, args=(cloud,), daemon=True).start()
     syspanel.start_background()
     try:
         settings = load_settings()

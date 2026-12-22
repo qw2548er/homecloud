@@ -1646,6 +1646,12 @@ function renderSystemCards() {
   const authInfo = sys.auth || {};
   const usersInfo = state.usersData || { users: [], multi_user: false, admin_password: false };
   const photoInfo = state.photoData || {};
+  const trashDays = Number(sys.trash_days || 0);
+  const trashChoices = [0, 7, 30, 90];
+  if (trashDays > 0 && !trashChoices.includes(trashDays)) trashChoices.push(trashDays);
+  trashChoices.sort((a, b) => a - b);
+  const trashOpts = trashChoices.map((d) => '<option value="' + d + '"' +
+    (trashDays === d ? ' selected' : '') + '>' + (d ? ('保留 ' + d + ' 天') : '关闭自动清理') + '</option>').join('');
   const lan = (sys.addresses || []).find((a) => a.kind === 'lan');
   let davShown, davReal;
   if (lan) {
@@ -1740,6 +1746,11 @@ function renderSystemCards() {
       '<p class="sys-note">普通用户登录后只看得到自己的目录，可设只读。管理员用用户名 <code>admin</code> + 访问密码登录，能管理全部文件。</p>' +
       '<div class="sys-actions"><button class="btn primary" id="btnAddUser">添加用户</button></div>' +
       '</section>' +
+    '<section class="sys-card" data-group="apps"><div class="sys-card-head">回收站自动清理<span class="pill ' +
+      (trashDays > 0 ? 'ok' : 'off') + '">' + (trashDays > 0 ? ('超过 ' + trashDays + ' 天自动删') : '已关闭') + '</span></div>' +
+      '<div class="sys-kv"><span>保留规则</span><select class="sys-input" id="selTrashDays" style="max-width:220px">' + trashOpts + '</select></div>' +
+      '<p class="sys-note">开启后，回收站里删除超过保留天数的文件会被自动彻底删除，无法恢复。默认关闭，管理员可随时调整。</p>' +
+      '<div class="sys-actions"><button class="btn primary" id="btnSaveTrash">保存清理规则</button></div></section>' +
     '<section class="sys-card" data-group="apps"><div class="sys-card-head">手机备份<span class="pill ' +
       ((state.backupData || {}).running ? 'err' : ((state.backupData || {}).enabled ? 'ok' : 'off')) + '">' +
       ((state.backupData || {}).running ? '备份中' : ((state.backupData || {}).enabled ? '已开启' : '未开启')) + '</span></div>' +
@@ -1828,6 +1839,28 @@ function renderSystemCards() {
   if (rootBtn) rootBtn.onclick = actionChangeRoot;
   const openBackupBtn = $('btnOpenBackup');
   if (openBackupBtn) openBackupBtn.onclick = () => openView('backup');
+  const saveTrashBtn = $('btnSaveTrash');
+  if (saveTrashBtn) saveTrashBtn.onclick = async () => {
+    const sel = $('selTrashDays');
+    const days = Number(sel ? sel.value : 0) || 0;
+    if (days > 0) {
+      const ok = await dialogConfirm({
+        title: '开启回收站自动清理？',
+        message: '删除超过 ' + days + ' 天的回收站文件会被永久删除，无法恢复。',
+        okText: '开启', danger: true,
+      });
+      if (!ok) return;
+    }
+    try {
+      await api(API + '/system/trash', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ days }),
+      });
+      await refreshSystem();
+      renderSystemCards();
+      toast(days > 0 ? ('已开启，超过 ' + days + ' 天自动清理') : '已关闭自动清理', 'ok');
+    } catch (e) { toast(e.message, 'err'); }
+  };
   p.querySelectorAll('[data-sys-tab]').forEach((b) => {
     b.onclick = () => {
       state.sysTab = b.getAttribute('data-sys-tab');
@@ -2231,6 +2264,8 @@ function renderToolbar() {
   const canBatch = fileView && state.entries.length > 0 && !(state.me && state.me.readonly);
   $('btnDeleteMode').hidden = !(canBatch && !state.deleteMode);
   $('btnDeleteSel').hidden = !(fileView && state.deleteMode);
+  $('btnMoveSel').hidden = !(fileView && state.deleteMode);
+  $('btnCopySel').hidden = !(fileView && state.deleteMode);
   $('btnCancelDelete').hidden = !(fileView && state.deleteMode);
   $('btnDeleteAll').hidden = !(fileView && state.deleteMode && state.entries.length > 0);
   const hasSel = state.selected.size > 0 && state.view === 'trash';
@@ -2583,6 +2618,74 @@ async function actionDeleteSelected() {
   } catch (e) { toast(e.message, 'err'); }
 }
 
+async function actionTransferSelected(mode) {
+  const paths = [...state.selected];
+  if (!paths.length) return toast('先勾选要' + (mode === 'move' ? '移动' : '复制') + '的文件或文件夹', 'err');
+  await actionTransfer(paths, mode);
+}
+async function actionTransfer(paths, mode) {
+  const verb = mode === 'move' ? '移动' : '复制';
+  const dest = await dialogPickFolder({
+    title: verb + '到…',
+    exclude: paths,
+    okText: verb + '到这里',
+  });
+  if (dest === null) return;
+  try {
+    const j = await api(API + '/transfer', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paths, dest, mode }),
+    });
+    state.selected.clear();
+    state.deleteMode = false;
+    state.dirSizes = {};
+    toast('已' + verb + ' ' + (j.count || 0) + ' 项', 'ok');
+    await load();
+  } catch (e) { toast(e.message, 'err'); }
+}
+async function dialogPickFolder(opts) {
+  return new Promise((resolve) => {
+    const d = $('dialog');
+    let cur = '';
+    const exclude = (opts.exclude || []).filter(Boolean);
+    const blocked = (p) => exclude.some((x) => p === x || p.startsWith(x + '/'));
+    const render = async () => {
+      let j;
+      try {
+        j = await api(API + '/list?path=' + encodeURIComponent(cur));
+      } catch (e) {
+        toast(e.message, 'err');
+        closeDialog();
+        resolve(null);
+        return;
+      }
+      cur = j.path || '';
+      const folders = (j.entries || []).filter((e) => e.is_dir && !blocked(joinPath(cur, e.name)));
+      const hereBlocked = blocked(cur);
+      d.innerHTML = '<h3>' + escapeHtml(opts.title || '选择文件夹') + '</h3>' +
+        '<div class="sys-kv"><span>当前位置</span><code>' + escapeHtml(cur || '/') + '</code></div>' +
+        '<div class="dirpick-list">' +
+          (cur ? '<button class="dirpick-row" data-goup="1">⬆ 上一级</button>' : '') +
+          (folders.length ? folders.map((e) => '<button class="dirpick-row" data-dirname="' + escapeHtml(e.name) + '">📁 ' + escapeHtml(e.name) + '</button>').join('') : '<div class="dirpick-empty">没有可选子文件夹</div>') +
+        '</div>' +
+        (hereBlocked ? '<p class="dirpick-note">不能选被移动/复制文件夹本身，也不能选它里面的文件夹。</p>' : '') +
+        '<div class="dialog-actions"><button class="btn" id="dlgCancel">取消</button>' +
+        '<button class="btn primary" id="dlgOk"' + (hereBlocked ? ' disabled' : '') + '>' + escapeHtml(opts.okText || '选这里') + '</button></div>';
+      d.querySelectorAll('[data-goup]').forEach((b) => {
+        b.onclick = () => { cur = cur.split('/').slice(0, -1).join('/'); render(); };
+      });
+      d.querySelectorAll('[data-dirname]').forEach((b) => {
+        b.onclick = () => { cur = joinPath(cur, b.getAttribute('data-dirname')); render(); };
+      });
+      $('dlgCancel').onclick = () => { closeDialog(); resolve(null); };
+      const okBtn = $('dlgOk');
+      okBtn.onclick = hereBlocked ? null : () => { const v = cur; closeDialog(); resolve(v); };
+    };
+    $('overlay').hidden = false;
+    render();
+  });
+}
+
 async function actionDeleteAllShown() {
   const items = sortedEntries();
   const paths = items.map((e) => e._path);
@@ -2671,13 +2774,15 @@ function openCtx(item, x, y) {
     if (!item.is_dir && (item.kind === 'archive' || item.ext === 'mrpack' || item.ext === 'jar' || item.ext === 'zip' || item.ext === '7z' || item.ext === 'rar' || item.ext === 'tar' || item.ext === 'gz')) {
       html += itemBtn('extract', 'i-archive', '解压到…');
     }
+    html += itemBtn('move', 'i-folder', '移动到…');
+    html += itemBtn('copy', 'i-file', '复制到…');
     html += '<div class="sep"></div>';
     html += itemBtn('rename', 'i-file', '重命名');
     html += itemBtn('delete', 'i-trash', '删除', 'danger');
   }
   ctx.innerHTML = html;
   ctx.style.left = Math.min(x, window.innerWidth - 190) + 'px';
-  ctx.style.top = Math.min(y, window.innerHeight - (isTrash ? 110 : 260)) + 'px';
+  ctx.style.top = Math.min(y, window.innerHeight - (isTrash ? 110 : 340)) + 'px';
   ctx.hidden = false;
   ctx.querySelectorAll('button').forEach((b) => {
     b.onclick = async () => {
@@ -2688,6 +2793,7 @@ function openCtx(item, x, y) {
       else if (act === 'link') copyLink(item);
       else if (act === 'share') actionShare(item);
       else if (act === 'extract') extractItem(item);
+      else if (act === 'move' || act === 'copy') await actionTransfer([item._path], act);
       else if (act === 'rename') actionRename(item);
       else if (act === 'delete') {
         state.selected = new Set([item._path]);
@@ -2755,6 +2861,15 @@ function renderPreview() {
     fetch(inlineUrl(item._path)).then((r) => r.text()).then((t) => {
       if (pre.isConnected) pre.textContent = t.slice(0, 300000) || '（空文件）';
     }).catch(() => { pre.textContent = '读取失败'; });
+  } else if (ext === 'pdf') {
+    const frame = document.createElement('iframe');
+    frame.className = 'pdf-frame';
+    frame.src = inlineUrl(item._path);
+    body.appendChild(frame);
+    const tip = document.createElement('div');
+    tip.className = 'sys-note';
+    tip.innerHTML = '浏览器里直接预览；如果显示空白，请 <a href="' + downloadUrl(item._path) + '">下载 PDF</a> 查看。';
+    body.appendChild(tip);
   } else {
     const div = document.createElement('div');
     div.className = 'nosupport';
@@ -2965,6 +3080,8 @@ function bindEvents() {
     render();
   };
   $('btnDeleteSel').onclick = actionDeleteSelected;
+  $('btnMoveSel').onclick = () => actionTransferSelected('move');
+  $('btnCopySel').onclick = () => actionTransferSelected('copy');
   $('btnDeleteAll').onclick = actionDeleteAllShown;
   $('btnRestoreSel').onclick = () => actionRestore(null);
   $('btnPurgeSel').onclick = async () => {
