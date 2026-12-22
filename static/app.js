@@ -46,6 +46,7 @@ const state = {
   traySelected: new Set(),
   trayCollapsed: false,
   trayDragOpen: false,
+  trayOpen: false,
 };
 const THEME_PACKS = {
   default: { name: '晴空蓝', color: '#2563eb' },
@@ -558,7 +559,7 @@ function renderList() {
       : '<button class="icon-btn" data-act="more" title="更多"><svg><use href="#i-more"/></svg></button>';
     return (
       '<div class="row' + (sel ? ' selected' : '') + '" data-path="' + escapeHtml(item._path) + '" data-dir="' + (item.is_dir ? '1' : '0') + '"' +
-        (['all', 'image', 'video', 'doc', 'favorites', 'recent'].includes(state.view) && !(state.me && state.me.readonly) ? ' draggable="true"' : '') + '>' +
+        (state.dragMode && ['all', 'image', 'video', 'doc', 'favorites', 'recent'].includes(state.view) && !(state.me && state.me.readonly) ? ' draggable="true"' : '') + '>' +
         '<label class="chk"><input type="checkbox"' + (sel ? ' checked' : '') + '></label>' +
         '<div class="name-cell">' +
           (state.viewMode === 'grid' ? thumbIconHtml(item) : typeIconHtml(item)) +
@@ -1945,7 +1946,7 @@ function trayStage(items) {
   });
   if (added) {
     state.trayCollapsed = false;
-    toast('已暂存 ' + added + ' 项到拖拽小窗', 'ok');
+    toast('已暂存 ' + added + ' 项到拖拽小窗（点右下角小窗打开）', 'ok');
   }
   renderTray();
 }
@@ -1965,12 +1966,43 @@ function actionStageTray(item) {
   const paths = state.selected.has(item._path) && state.selected.size > 1 ? [...state.selected] : [item._path];
   trayStageFromPaths(paths);
 }
+async function actionTrayRelease() {
+  const paths = state.traySelected.size ? [...state.traySelected] : state.tray.map((x) => x.path);
+  if (!paths.length) { toast('小窗里没有文件', 'err'); return; }
+  if (state.view !== 'all' || state.search) {
+    toast('请先进入要放到的文件夹（全部文件页）再点「放出」', 'err');
+    return;
+  }
+  const dest = state.path || '';
+  for (const p of paths) {
+    const t = state.tray.find((x) => x.path === p);
+    if (t && t.is_dir && (dest === p || dest.startsWith(p + '/'))) {
+      toast('不能放到它自己或子文件夹里', 'err');
+      return;
+    }
+  }
+  await movePathsToFolder(paths, dest, true);
+}
 function renderTray() {
   const box = $('dragTray');
+  const handle = $('dragTrayHandle');
   if (!box) return;
-  const show = state.tray.length > 0 || state.trayDragOpen;
-  if (!show) { box.hidden = true; return; }
+  const has = state.tray.length > 0;
+  const show = state.trayDragOpen || (has && state.trayOpen);
+  if (!show) {
+    box.hidden = true;
+    if (handle) {
+      handle.hidden = !has;
+      const hc = $('dragTrayHandleCount');
+      if (hc) {
+        hc.textContent = has ? (' · ' + state.tray.length + ' 项' +
+          (state.traySelected.size ? ' / 已选 ' + state.traySelected.size : '')) : '';
+      }
+    }
+    return;
+  }
   box.hidden = false;
+  if (handle) handle.hidden = true;
   box.classList.toggle('collapsed', !!state.trayCollapsed);
   const countEl = $('dragTrayCount');
   if (countEl) {
@@ -1989,7 +2021,8 @@ function renderTray() {
     groups.get(k).push(it);
   });
   let html = '<div class="tray-tools"><button class="tray-link" id="traySelAll">全选</button>' +
-    '<button class="tray-link" id="traySelNone">取消选择</button></div>';
+    '<button class="tray-link" id="traySelNone">取消选择</button>' +
+    '<button class="tray-link tray-release" id="trayRelease" title="把选中项（未选则全部）移动到当前打开的文件夹">放出</button></div>';
   groups.forEach((items, from) => {
     html += '<div class="tray-group"><div class="tray-group-head">来自：' + escapeHtml(from || '根目录') + '</div>';
     items.forEach((it) => {
@@ -2018,9 +2051,10 @@ function renderTray() {
       renderTray();
     };
   });
-  const all = $('traySelAll'), none = $('traySelNone');
+  const all = $('traySelAll'), none = $('traySelNone'), release = $('trayRelease');
   if (all) all.onclick = () => { state.traySelected = new Set(state.tray.map((x) => x.path)); renderTray(); };
   if (none) none.onclick = () => { state.traySelected.clear(); renderTray(); };
+  if (release) release.onclick = actionTrayRelease;
 }
 
 async function actionDuplicates() {
@@ -3570,7 +3604,7 @@ function bindEvents() {
   // 文件列表交互
   const listEl = $('fileList');
   // ---------- 长按 / 拖拽整理 & 拖拽小窗 ----------
-  const canDragToFolder = () => ['all', 'image', 'video', 'doc', 'favorites', 'recent'].includes(state.view) && !(state.me && state.me.readonly);
+  const canDragToFolder = () => state.dragMode && ['all', 'image', 'video', 'doc', 'favorites', 'recent'].includes(state.view) && !(state.me && state.me.readonly);
   const crumbsEl = $('crumbs');
   const trayEl = $('dragTray');
   const dc = {
@@ -3653,6 +3687,7 @@ function bindEvents() {
     dc.paths = []; dc.item = null; dc.row = null; dc.trayEl = null;
     dc.target = ''; dc.targetKind = ''; dc.targetEl = null; dc.fromTray = false;
     state.trayDragOpen = false;
+    state.trayOpen = false;
     if (drop && paths.length) {
       if (targetKind === 'tray') {
         dc.suppressClickUntil = Date.now() + 900;
@@ -3705,14 +3740,8 @@ function bindEvents() {
     if (el.closest('.chk,button,a,input,select,.ops-cell')) return;
     const item = state.entries.find((x) => x._path === row.getAttribute('data-path'));
     if (!item) return;
-    cancelPendingLongPress();
     dc.startX = t.clientX; dc.startY = t.clientY;
     dc.pendingItem = item; dc.pendingRow = row;
-    if (state.dragMode) return;
-    dc.timer = setTimeout(() => {
-      dc.timer = null;
-      if (!dc.active) startDrag(item, row, dc.startX, dc.startY);
-    }, 480);
   }, { passive: true });
   listEl.addEventListener('touchmove', (e) => {
     dc.lastTouch = Date.now();
@@ -3724,7 +3753,7 @@ function bindEvents() {
     }
     if (e.touches.length !== 1) return;
     const t = e.touches[0];
-    if (state.dragMode && dc.pendingItem) {
+    if (dc.pendingItem) {
       if (Math.hypot(t.clientX - dc.startX, t.clientY - dc.startY) > 8) {
         const it = dc.pendingItem, rw = dc.pendingRow;
         dc.pendingItem = null; dc.pendingRow = null;
@@ -3732,18 +3761,12 @@ function bindEvents() {
         startDrag(it, rw, t.clientX, t.clientY);
         updateDragPosition(t.clientX, t.clientY);
       }
-      return;
-    }
-    if (!dc.timer || e.touches.length !== 1) return;
-    if (Math.hypot(t.clientX - dc.startX, t.clientY - dc.startY) > 12) {
-      cancelPendingLongPress();
-      dc.pendingItem = null; dc.pendingRow = null;
     }
   }, { passive: false });
   const endTouchDrag = (e) => {
     dc.lastTouch = Date.now();
     dc.pendingItem = null; dc.pendingRow = null;
-    if (!dc.active) { cancelPendingLongPress(); return; }
+    if (!dc.active) return;
     if (e.cancelable) e.preventDefault();
     finishDrag(e.type === 'touchend');
   };
@@ -3816,11 +3839,16 @@ function bindEvents() {
     trayHead.addEventListener('pointerup', endTrayMove);
     trayHead.addEventListener('pointercancel', endTrayMove);
     const foldBtn = $('dragTrayFold');
-    if (foldBtn) foldBtn.onclick = () => { state.trayCollapsed = !state.trayCollapsed; renderTray(); };
+    if (foldBtn) {
+      foldBtn.title = '收起为小徽标';
+      foldBtn.onclick = () => { state.trayOpen = false; state.trayCollapsed = false; renderTray(); };
+    }
     const closeBtn = $('dragTrayClose');
     if (closeBtn) closeBtn.onclick = () => {
-      state.tray = []; state.traySelected.clear(); state.trayDragOpen = false; renderTray();
+      state.tray = []; state.traySelected.clear(); state.trayDragOpen = false; state.trayOpen = false; renderTray();
     };
+    const handleBtn = $('dragTrayHandle');
+    if (handleBtn) handleBtn.onclick = () => { state.trayOpen = true; state.trayCollapsed = false; renderTray(); };
   }
 
   // ---------- 从拖拽小窗里拖出文件 ----------
@@ -3957,7 +3985,7 @@ function bindEvents() {
     const row = e.target.closest('.row');
     if (!row) return;
     e.preventDefault();
-    if (canDragToFolder() && dc.lastTouch && Date.now() - dc.lastTouch < 2500) return;
+    if (dc.active || (canDragToFolder() && dc.lastTouch && Date.now() - dc.lastTouch < 2500)) return;
     const item = state.entries.find((x) => x._path === row.getAttribute('data-path'));
     if (item) openCtx(item, e.clientX, e.clientY);
   });

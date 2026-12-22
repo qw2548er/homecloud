@@ -780,3 +780,11 @@ html[data-theme="dark"] .drag-tray.tray-drop{background:#1d2c45}
 html[data-theme="dark"] .tray-item{color:var(--text)}
 html[data-theme="dark"] .tray-rm:hover{background:#3a1d20;color:#ff8f8f}
 html[data-theme="dark"] .drag-tray-hint{border-color:var(--line)}
+
+.drag-tray-handle{position:fixed;right:16px;bottom:74px;z-index:130;display:flex;align-items:center;gap:6px;height:38px;padding:0 14px;border-radius:999px;background:linear-gradient(135deg,var(--hc-accent),#4f8df9);color:#fff;font-size:12.5px;font-weight:600;box-shadow:0 10px 26px rgba(20,40,80,.28)}
+.drag-tray-handle[hidden]{display:none!important}
+.drag-tray-handle svg{width:15px;height:15px}
+.drag-tray-handle b{font-weight:500;opacity:.92;font-size:11px}
+.tray-tools{align-items:center}
+.tray-release{margin-left:auto;color:#fff!important;background:var(--hc-accent);border-radius:999px;padding:3px 12px!important;font-weight:600}
+html[data-theme="dark"] .tray-release{color:#fff!important}
