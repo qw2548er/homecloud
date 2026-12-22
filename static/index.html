@@ -79,6 +79,8 @@
       <button class="nav-item" data-view="image"><svg><use href="#i-image"/></svg><span>图片</span></button>
       <button class="nav-item" data-view="video"><svg><use href="#i-video"/></svg><span>视频</span></button>
       <button class="nav-item" data-view="doc"><svg><use href="#i-doc"/></svg><span>文档</span></button>
+      <button class="nav-item" data-view="favorites"><svg><use href="#i-star"/></svg><span>收藏</span></button>
+      <button class="nav-item" data-view="recent"><svg><use href="#i-clock"/></svg><span>最近访问</span></button>
       <div class="nav-title">其他</div>
       <button class="nav-item" data-view="backup"><svg><use href="#i-backup"/></svg><span>手机备份</span></button>
       <button class="nav-item" data-view="shares"><svg><use href="#i-share"/></svg><span>我的分享</span></button>
@@ -102,7 +104,7 @@
       <div class="top-actions">
         <label class="search">
           <svg><use href="#i-search"/></svg>
-          <input id="searchInput" type="search" placeholder="搜索云盘里的文件" autocomplete="off">
+          <input id="searchInput" type="search" placeholder="搜索文件名或文本内容" autocomplete="off">
         </label>
         <button class="icon-btn" id="btnRefresh" title="刷新"><svg><use href="#i-refresh"/></svg></button>
         <button class="btn" id="btnNewFolder"><svg><use href="#i-folder-plus"/></svg><span>新建文件夹</span></button>
@@ -127,6 +129,9 @@
         </button>
         <button class="btn ghost sm" id="btnCopySel" hidden>
           <svg><use href="#i-file"/></svg><span>复制</span>
+        </button>
+        <button class="btn ghost sm" id="btnUploadFolder" hidden>
+          <svg><use href="#i-folder-plus"/></svg><span>上传文件夹</span>
         </button>
       </div>
       <div class="toolbar-right">
@@ -182,6 +187,7 @@
   <div class="preview-head">
     <span class="preview-name" id="previewName"></span>
     <div class="preview-actions">
+      <button class="icon-btn" id="previewVersions" title="历史版本"><svg><use href="#i-clock"/></svg></button>
       <a class="icon-btn" id="previewDownload" title="下载" href="#"><svg><use href="#i-download"/></svg></a>
       <button class="icon-btn" id="previewClose" title="关闭"><svg><use href="#i-close"/></svg></button>
     </div>
@@ -208,6 +214,7 @@
 </div>
 
 <input type="file" id="filePicker" multiple hidden>
+<input type="file" id="folderPicker" webkitdirectory multiple hidden>
 <script src="/static/vendor/qrcode.js?v=__V__"></script>
 <script src="/static/app.js?v=__V__"></script>
 </body>

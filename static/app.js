@@ -37,6 +37,18 @@ const state = {
   deferredPrompt: null,
   deleteMode: false,
   dirSizes: {},
+  favPaths: new Set(),
+  favLoaded: false,
+  newTheme: null,
+  newDensity: null,
+};
+const THEME_PACKS = {
+  default: { name: '晴空蓝', color: '#2563eb' },
+  ocean: { name: '海盐青', color: '#0d9488' },
+  sakura: { name: '樱花粉', color: '#db2777' },
+  nord: { name: '极光', color: '#5e81ac' },
+  dark: { name: '暗夜', color: '#6ea8ff' },
+  amber: { name: '琥珀', color: '#d97706' },
 };
 
 /* ---------------- 工具 ---------------- */
@@ -137,6 +149,10 @@ async function boot() {
 function applyAppearance(app) {
   const color = (app && app.color) || '#2563eb';
   const icon = (app && app.icon) || 'cloud';
+  const theme = (app && app.theme) || 'default';
+  const density = (app && app.density) || 'normal';
+  document.documentElement.setAttribute('data-theme', THEME_PACKS[theme] ? theme : 'default');
+  document.documentElement.setAttribute('data-density', density === 'compact' ? 'compact' : 'normal');
   document.documentElement.style.setProperty('--hc-accent', color);
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', color);
@@ -254,7 +270,7 @@ async function enterApp() {
   try {
     const h = decodeURIComponent(location.hash.replace(/^#\/?/, ''));
     if (h) {
-      if (['system', 'shares', 'trash', 'offline', 'image', 'video', 'doc', 'backup', 'server'].includes(h)) state.view = h;
+      if (['system', 'shares', 'trash', 'offline', 'image', 'video', 'doc', 'backup', 'server', 'favorites', 'recent'].includes(h)) state.view = h;
       else state.path = h;
     }
   } catch (e) {}
@@ -282,6 +298,16 @@ async function load() {
       state.entries = (j.entries || []).map((e) => ({ ...e, _path: joinPath(j.path, e.name), _dir: j.path }));
       state.usage = j.usage;
       state.path = j.path || '';
+    } else if (state.view === 'favorites') {
+      j = await api(API + '/favorites');
+      state.entries = (j.items || []).map((e) => ({ ...e, _path: e.path, _dir: e.dir || '' }));
+      state.favPaths = new Set(state.entries.map((e) => e._path));
+      state.favLoaded = true;
+      try { state.usage = (await api(API + '/usage')).usage; } catch (e) {}
+    } else if (state.view === 'recent') {
+      j = await api(API + '/recent');
+      state.entries = (j.items || []).map((e) => ({ ...e, _path: e.path, _dir: e.dir || '' }));
+      try { state.usage = (await api(API + '/usage')).usage; } catch (e) {}
     } else if (state.view === 'system') {
       await refreshSystem();
       const u = await api(API + '/usage');
@@ -430,6 +456,10 @@ function renderCrumbs() {
       '<span class="crumb current">搜索「' + escapeHtml(state.search) + '」</span>';
   } else if (state.view === 'trash') {
     html = '<span class="crumb current"><svg style="width:15px;height:15px;margin-right:5px"><use href="#i-trash"/></svg>回收站</span>';
+  } else if (state.view === 'favorites') {
+    html = '<span class="crumb current"><svg style="width:15px;height:15px;margin-right:5px"><use href="#i-star"/></svg>收藏夹</span>';
+  } else if (state.view === 'recent') {
+    html = '<span class="crumb current"><svg style="width:15px;height:15px;margin-right:5px"><use href="#i-clock"/></svg>最近访问</span>';
   } else if (state.view === 'shares') {
     html = '<span class="crumb current"><svg style="width:15px;height:15px;margin-right:5px"><use href="#i-share"/></svg>我的分享</span>';
   } else if (state.view === 'system') {
@@ -508,6 +538,12 @@ function renderList() {
     const where = dir ? dir : '根目录';
     return '<span class="name-sub">' + escapeHtml('所在位置：' + where) + '</span>';
   };
+  const subLine = (item) => {
+    if (state.search && item.snippet) {
+      return '<span class="name-sub" style="display:block">' + escapeHtml((item.match === 'content' ? '内容匹配：' : '') + item.snippet) + '</span>';
+    }
+    return folderFirstLine(item);
+  };
 
   const html = items.map((item) => {
     const sel = state.selected.has(item._path);
@@ -520,7 +556,7 @@ function renderList() {
         '<label class="chk"><input type="checkbox"' + (sel ? ' checked' : '') + '></label>' +
         '<div class="name-cell">' +
           (state.viewMode === 'grid' ? thumbIconHtml(item) : typeIconHtml(item)) +
-          '<div class="name-main"><span class="name-text">' + escapeHtml(item.name) + '</span>' + folderFirstLine(item) + '</div>' +
+          '<div class="name-main"><span class="name-text">' + escapeHtml(item.name) + '</span>' + subLine(item) + '</div>' +
         '</div>' +
         '<span class="size-cell"' + (item.is_dir && state.view !== 'trash' ? ' data-dir-size="' + escapeHtml(item._path) + '"' : '') + '>' +
           (item.is_dir ? '—' : fmtSize(item.size)) + '</span>' +
@@ -1746,6 +1782,9 @@ function renderSystemCards() {
       '<p class="sys-note">普通用户登录后只看得到自己的目录，可设只读。管理员用用户名 <code>admin</code> + 访问密码登录，能管理全部文件。</p>' +
       '<div class="sys-actions"><button class="btn primary" id="btnAddUser">添加用户</button></div>' +
       '</section>' +
+    '<section class="sys-card" data-group="apps"><div class="sys-card-head">重复文件清理<span class="pill off">按内容扫描</span></div>' +
+      '<p class="sys-note">扫描云盘里内容完全相同的文件（按大小 + SHA1）；多余的可以移到回收站，可还原。</p>' +
+      '<div class="sys-actions"><button class="btn" id="btnDuplicates">扫描重复文件</button></div></section>' +
     '<section class="sys-card" data-group="apps"><div class="sys-card-head">回收站自动清理<span class="pill ' +
       (trashDays > 0 ? 'ok' : 'off') + '">' + (trashDays > 0 ? ('超过 ' + trashDays + ' 天自动删') : '已关闭') + '</span></div>' +
       '<div class="sys-kv"><span>保留规则</span><select class="sys-input" id="selTrashDays" style="max-width:220px">' + trashOpts + '</select></div>' +
@@ -1758,7 +1797,15 @@ function renderSystemCards() {
       '<div class="sys-kv"><span>备份内容</span><b>照片 / 视频 · 文档 · 安装包 · 联系人导出</b></div>' +
       '<p class="sys-note">按「设备名 + 时间」存快照，重复文件按 SHA1 秒传；可手动或定时备份，也能一键恢复到手机。</p>' +
       '<div class="sys-actions"><button class="btn primary" id="btnOpenBackup">打开手机备份</button></div></section>' +
-    '<section class="sys-card" data-group="apps"><div class="sys-card-head">外观<span class="pill off">图标 / 主题色</span></div>' +
+    '<section class="sys-card" data-group="apps"><div class="sys-card-head">外观 / 美化包<span class="pill off">美化包 / 尺寸 / 颜色 / 图标</span></div>' +
+      '<div class="sys-subtitle">美化包</div><div class="theme-row" id="themeRow">' +
+      Object.entries(THEME_PACKS).map(([k, v]) =>
+        '<button class="theme-chip' + (((state.appearance || {}).theme || 'default') === k ? ' active' : '') + '" data-theme-pick="' + k + '">' + escapeHtml(v.name) + '</button>').join('') +
+      '</div>' +
+      '<div class="sys-subtitle">界面尺寸</div><div class="theme-row" id="densityRow">' +
+      '<button class="theme-chip' + (((state.appearance || {}).density || 'normal') === 'normal' ? ' active' : '') + '" data-density-pick="normal">标准</button>' +
+      '<button class="theme-chip' + (((state.appearance || {}).density || 'normal') === 'compact' ? ' active' : '') + '" data-density-pick="compact">紧凑</button>' +
+      '</div>' +
       '<div class="sys-subtitle">主题色</div><div class="color-row" id="colorRow">' +
       ['#2563eb', '#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#14b8a6', '#f43f5e'].map((c) =>
         '<button class="color-dot' + (((state.appearance || {}).color || '#2563eb').toLowerCase() === c ? ' active' : '') + '" data-color="' + c + '" style="background:' + c + '"></button>').join('') +
@@ -1839,6 +1886,8 @@ function renderSystemCards() {
   if (rootBtn) rootBtn.onclick = actionChangeRoot;
   const openBackupBtn = $('btnOpenBackup');
   if (openBackupBtn) openBackupBtn.onclick = () => openView('backup');
+  const dupBtn = $('btnDuplicates');
+  if (dupBtn) dupBtn.onclick = actionDuplicates;
   const saveTrashBtn = $('btnSaveTrash');
   if (saveTrashBtn) saveTrashBtn.onclick = async () => {
     const sel = $('selTrashDays');
@@ -1874,6 +1923,57 @@ function renderSystemCards() {
   syncAppearanceControls();
 }
 
+async function actionDuplicates() {
+  const d = $('dialog');
+  const render = async () => {
+    d.innerHTML = '<h3>重复文件扫描</h3><div class="sys-loading" style="padding:16px;text-align:center">正在按内容扫描，文件多的话要等一会儿…</div>';
+    $('overlay').hidden = false;
+    let res;
+    try {
+      res = (await api(API + '/duplicates')).result;
+    } catch (e) {
+      d.innerHTML = '<h3>重复文件扫描</h3><p class="sys-note">' + escapeHtml(e.message) + '</p><div class="dialog-actions"><button class="btn primary" id="dlgClose">关闭</button></div>';
+      $('dlgClose').onclick = closeDialog;
+      return;
+    }
+    const groups = res.groups || [];
+    const body = groups.length ? groups.map((g) => '<div class="dup-group">' +
+      '<div class="dup-head">重复 ' + g.count + ' 份 · 每份 ' + fmtSize(g.size) + ' · 可省 ' + fmtSize(g.wasted) + '</div>' +
+      g.files.map((f) => '<div class="dup-row"><span class="dup-path">' + escapeHtml(f.path) + '</span>' +
+        '<button class="btn ghost danger sm" data-dupdel="' + escapeHtml(f.path) + '">移到回收站</button></div>').join('') +
+      '</div>').join('') : '<p class="sys-note">没有发现内容完全相同的文件。</p>';
+    d.innerHTML = '<h3>重复文件扫描</h3>' +
+      '<p class="sys-note">共扫描 ' + (res.scanned || 0) + ' 个文件，' + (res.total_groups || 0) + ' 组重复，最多可省 ' + fmtSize(res.total_wasted || 0) + '。删除会进回收站，可还原。</p>' +
+      '<div class="dup-list">' + body + '</div>' +
+      '<div class="dialog-actions"><button class="btn" id="dlgAgain">重新扫描</button><button class="btn primary" id="dlgClose">关闭</button></div>';
+    $('overlay').hidden = false;
+    $('dlgClose').onclick = closeDialog;
+    $('dlgAgain').onclick = render;
+    d.querySelectorAll('[data-dupdel]').forEach((b) => {
+      b.onclick = async () => {
+        const p = b.getAttribute('data-dupdel');
+        const ok = await dialogConfirm({ title: '把这份移到回收站？', message: p + '\n\n同一组里请至少保留一份。', okText: '移走', danger: true });
+        if (!ok) { render(); return; }
+        try {
+          await api(API + '/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paths: [p] }) });
+          toast('已移到回收站', 'ok');
+          await render();
+          await load();
+        } catch (e) { toast(e.message, 'err'); }
+      };
+    });
+  };
+  render();
+}
+function applyAppearancePreview() {
+  const cur = state.appearance || {};
+  applyAppearance({
+    color: state.newColor || cur.color || '#2563eb',
+    icon: state.newIcon || cur.icon || 'cloud',
+    theme: state.newTheme || cur.theme || 'default',
+    density: state.newDensity || cur.density || 'normal',
+  });
+}
 function syncAppearanceControls() {
   const colorRow = $('colorRow');
   if (colorRow) {
@@ -1884,10 +1984,42 @@ function syncAppearanceControls() {
         state.newColor = b.getAttribute('data-color');
         const custom = $('customColor');
         if (custom) custom.value = state.newColor;
+        applyAppearancePreview();
       };
     });
     const custom = $('customColor');
     if (custom) custom.oninput = () => { state.newColor = custom.value.trim(); };
+  }
+  const themeRow = $('themeRow');
+  if (themeRow) {
+    themeRow.querySelectorAll('[data-theme-pick]').forEach((b) => {
+      b.onclick = () => {
+        const k = b.getAttribute('data-theme-pick');
+        themeRow.querySelectorAll('[data-theme-pick]').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        state.newTheme = k;
+        const pack = THEME_PACKS[k];
+        if (pack) {
+          state.newColor = pack.color;
+          const cr = $('colorRow');
+          if (cr) cr.querySelectorAll('[data-color]').forEach((x) => x.classList.toggle('active', x.getAttribute('data-color') === pack.color));
+          const custom = $('customColor');
+          if (custom) custom.value = pack.color;
+        }
+        applyAppearancePreview();
+      };
+    });
+  }
+  const densityRow = $('densityRow');
+  if (densityRow) {
+    densityRow.querySelectorAll('[data-density-pick]').forEach((b) => {
+      b.onclick = () => {
+        densityRow.querySelectorAll('[data-density-pick]').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        state.newDensity = b.getAttribute('data-density-pick');
+        applyAppearancePreview();
+      };
+    });
   }
   const iconRow = $('iconRow');
   if (iconRow) {
@@ -1896,21 +2028,27 @@ function syncAppearanceControls() {
         iconRow.querySelectorAll('[data-icon]').forEach((x) => x.classList.remove('active'));
         b.classList.add('active');
         state.newIcon = b.getAttribute('data-icon');
+        applyAppearancePreview();
       };
     });
   }
   const saveBtn = $('btnSaveAppearance');
   if (saveBtn) saveBtn.onclick = async () => {
-    const color = state.newColor || (state.appearance && state.appearance.color) || '#2563eb';
-    const icon = state.newIcon || (state.appearance && state.appearance.icon) || 'cloud';
+    const cur = state.appearance || {};
+    const color = state.newColor || cur.color || '#2563eb';
+    const icon = state.newIcon || cur.icon || 'cloud';
+    const theme = state.newTheme || cur.theme || 'default';
+    const density = state.newDensity || cur.density || 'normal';
     try {
       const j = await api(API + '/appearance', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ color, icon }),
+        body: JSON.stringify({ color, icon, theme, density }),
       });
       state.appearance = j.appearance;
       state.newColor = null;
       state.newIcon = null;
+      state.newTheme = null;
+      state.newDensity = null;
       applyAppearance(j.appearance);
       await refreshSystem();
       renderSystemCards();
@@ -2230,6 +2368,10 @@ function renderStatus() {
     left = sys ? ('我的云盘 v' + sys.version + ' · 端口 ' + sys.port) : '系统设置';
   } else if (state.view === 'server') {
     left = '服务器面板 · 本地管理';
+  } else if (state.view === 'favorites') {
+    left = '收藏夹 · ' + items.length + ' 项';
+  } else if (state.view === 'recent') {
+    left = '最近访问 · ' + items.length + ' 项';
   } else if (state.view === 'shares') {
     left = '共 ' + items.length + ' 个分享链接';
   } else if (state.view === 'trash') {
@@ -2259,6 +2401,9 @@ function renderToolbar() {
         : (state.view === 'trash' ? ('回收站 · ' + n + ' 项') : ('共 ' + n + ' 项')))));
   if (state.view === 'backup') $('countText').textContent = '手机备份';
   if (state.view === 'server') $('countText').textContent = '服务器';
+  if (state.view === 'favorites') $('countText').textContent = '收藏 · ' + n + ' 项';
+  if (state.view === 'recent') $('countText').textContent = '最近访问 · ' + n + ' 项';
+  $('btnUploadFolder').hidden = state.view !== 'all' || !!state.search || state.deleteMode || !!(state.me && state.me.readonly);
   $('btnClearTrash').hidden = state.view !== 'trash';
   const fileView = ['all', 'image', 'video', 'doc'].includes(state.view);
   const canBatch = fileView && state.entries.length > 0 && !(state.me && state.me.readonly);
@@ -2272,7 +2417,7 @@ function renderToolbar() {
   $('btnRestoreSel').hidden = !hasSel;
   $('btnPurgeSel').hidden = !hasSel;
   $('btnNewFolder').hidden = state.view !== 'all' || !!state.search || !!(state.me && state.me.readonly);
-  $('btnUpload').hidden = isShares || isSys || isTasks || state.view === 'backup' || state.view === 'server' || !!(state.me && state.me.readonly);
+  $('btnUpload').hidden = isShares || isSys || isTasks || state.view === 'backup' || state.view === 'server' || state.view === 'favorites' || state.view === 'recent' || !!(state.me && state.me.readonly);
   const chkWrap = $('checkAll').closest('.chk');
   if (chkWrap) chkWrap.hidden = isShares || isSys || isTasks || state.view === 'backup' || state.view === 'server';
   $('viewToggle').hidden = isShares || isSys || isTasks || state.view === 'backup' || state.view === 'server';
@@ -2343,6 +2488,7 @@ function downloadItem(item) {
   if (item.is_dir) {
     location.href = '/zip?path=' + encodeURIComponent(item._path);
   } else {
+    touchRecent(item);
     location.href = downloadUrl(item._path);
   }
 }
@@ -2757,7 +2903,14 @@ async function actionEmptyTrash() {
 
 /* ---------------- 右键菜单 ---------------- */
 function closeCtx() { $('ctx').hidden = true; $('ctx').innerHTML = ''; }
-function openCtx(item, x, y) {
+async function openCtx(item, x, y) {
+  if (!state.favLoaded) {
+    try {
+      const fj = await api(API + '/favorites');
+      state.favPaths = new Set((fj.items || []).map((e) => e.path));
+      state.favLoaded = true;
+    } catch (e) { state.favPaths = state.favPaths || new Set(); }
+  }
   const ctx = $('ctx');
   const isTrash = state.view === 'trash';
   let html = '';
@@ -2774,6 +2927,12 @@ function openCtx(item, x, y) {
     if (!item.is_dir && (item.kind === 'archive' || item.ext === 'mrpack' || item.ext === 'jar' || item.ext === 'zip' || item.ext === '7z' || item.ext === 'rar' || item.ext === 'tar' || item.ext === 'gz')) {
       html += itemBtn('extract', 'i-archive', '解压到…');
     }
+    if (!item.is_dir && textExt.has(String(item.ext || '').toLowerCase())) {
+      html += itemBtn('edit', 'i-code', '编辑文本');
+    }
+    if (!item.is_dir) html += itemBtn('versions', 'i-clock', '历史版本…');
+    const fav = (state.favPaths && state.favPaths.has(item._path)) || item.favorited;
+    html += itemBtn('favorite', 'i-star', fav ? '取消收藏' : '收藏');
     html += itemBtn('move', 'i-folder', '移动到…');
     html += itemBtn('copy', 'i-file', '复制到…');
     html += '<div class="sep"></div>';
@@ -2782,7 +2941,7 @@ function openCtx(item, x, y) {
   }
   ctx.innerHTML = html;
   ctx.style.left = Math.min(x, window.innerWidth - 190) + 'px';
-  ctx.style.top = Math.min(y, window.innerHeight - (isTrash ? 110 : 340)) + 'px';
+  ctx.style.top = Math.max(8, Math.min(y, window.innerHeight - (isTrash ? 110 : 420))) + 'px';
   ctx.hidden = false;
   ctx.querySelectorAll('button').forEach((b) => {
     b.onclick = async () => {
@@ -2793,6 +2952,9 @@ function openCtx(item, x, y) {
       else if (act === 'link') copyLink(item);
       else if (act === 'share') actionShare(item);
       else if (act === 'extract') extractItem(item);
+      else if (act === 'edit') actionEditText(item);
+      else if (act === 'versions') actionVersions(item);
+      else if (act === 'favorite') await actionFavorite(item);
       else if (act === 'move' || act === 'copy') await actionTransfer([item._path], act);
       else if (act === 'rename') actionRename(item);
       else if (act === 'delete') {
@@ -2819,6 +2981,86 @@ function openCtx(item, x, y) {
   setTimeout(() => document.addEventListener('mousedown', close), 0);
 }
 
+async function actionFavorite(item) {
+  const fav = (state.favPaths && state.favPaths.has(item._path)) || item.favorited;
+  try {
+    const j = await api(API + '/favorites', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: item._path, action: fav ? 'remove' : 'add' }),
+    });
+    state.favPaths = new Set((j.favorites || []).map((e) => e.path));
+    state.favLoaded = true;
+    toast(j.favorited ? '已收藏' : '已取消收藏', 'ok');
+    if (state.view === 'favorites') await load();
+  } catch (e) { toast(e.message, 'err'); }
+}
+async function actionEditText(item) {
+  let j;
+  try {
+    j = await api(API + '/text?path=' + encodeURIComponent(item._path));
+  } catch (e) { toast(e.message, 'err'); return; }
+  const d = $('dialog');
+  d.innerHTML = '<h3>编辑文本 · ' + escapeHtml(item.name) + '</h3>' +
+    '<p>UTF-8 文本，最多 2MB；保存前会自动把旧版本放进「历史版本」。</p>' +
+    '<textarea class="edit-text" id="editTextArea" spellcheck="false"></textarea>' +
+    '<div class="dialog-actions"><button class="btn" id="dlgCancel">取消</button><button class="btn primary" id="dlgOk">保存</button></div>';
+  $('overlay').hidden = false;
+  const ta = $('editTextArea');
+  ta.value = (j.text && j.text.content) || '';
+  $('dlgCancel').onclick = closeDialog;
+  $('dlgOk').onclick = async () => {
+    try {
+      await api(API + '/text', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: item._path, content: ta.value }),
+      });
+      closeDialog();
+      toast('已保存（旧版本可在「历史版本」里找回）', 'ok');
+      await load();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+}
+async function actionVersions(item) {
+  let j;
+  try {
+    j = await api(API + '/versions?path=' + encodeURIComponent(item._path));
+  } catch (e) { toast(e.message, 'err'); return; }
+  const vers = j.versions || [];
+  const rows = vers.map((v) => '<div class="ver-row"><div class="grow"><b>' + escapeHtml(fmtTime(v.saved_at)) + '</b>' +
+    ' <span class="sv-sub">' + escapeHtml(v.reason || '保存前') + ' · ' + fmtSize(v.size || 0) + '</span>' +
+    '<div class="sv-sub"><a href="/api/version/download?path=' + encodeURIComponent(item._path) +
+    '&id=' + encodeURIComponent(v.id) + '">下载这个版本</a></div></div>' +
+    '<button class="btn ghost sm" data-vrestore="' + escapeHtml(v.id) + '">恢复</button></div>').join('');
+  const d = $('dialog');
+  d.innerHTML = '<h3>历史版本 · ' + escapeHtml(item.name) + '</h3>' +
+    (vers.length ? '<div class="ver-list">' + rows + '</div>'
+      : '<p class="sys-note">还没有历史版本。在线编辑文本保存、或 WebDAV 覆盖文件时会自动留下旧版本（最多 20 份）。</p>') +
+    '<div class="dialog-actions"><button class="btn primary" id="dlgClose">关闭</button></div>';
+  $('overlay').hidden = false;
+  $('dlgClose').onclick = closeDialog;
+  d.querySelectorAll('[data-vrestore]').forEach((b) => {
+    b.onclick = async () => {
+      const ok = await dialogConfirm({ title: '恢复这个版本？', message: '当前内容会先存为一个历史版本，再恢复成选中的版本。', okText: '恢复' });
+      if (!ok) { actionVersions(item); return; }
+      try {
+        await api(API + '/version/restore', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: item._path, id: b.getAttribute('data-vrestore') }),
+        });
+        toast('已恢复历史版本', 'ok');
+        await load();
+      } catch (e) { toast(e.message, 'err'); }
+    };
+  });
+}
+function touchRecent(item) {
+  if (!item || item.is_dir || state.view === 'trash') return;
+  api(API + '/recent', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: item._path }),
+  }).catch(() => {});
+}
+
 /* ---------------- 预览 ---------------- */
 const textExt = new Set(['txt', 'md', 'json', 'js', 'ts', 'css', 'html', 'xml', 'yml', 'yaml', 'log', 'csv', 'ini', 'cfg', 'conf', 'py', 'sh', 'bat', 'c', 'cpp', 'h', 'java', 'go', 'rs', 'sql', 'toml']);
 let previewList = [];
@@ -2828,6 +3070,7 @@ function preview(item) {
   previewIndex = previewList.findIndex((e) => e._path === item._path);
   renderPreview();
   $('preview').hidden = false;
+  touchRecent(item);
 }
 function renderPreview() {
   const item = previewList[previewIndex];
@@ -2855,6 +3098,15 @@ function renderPreview() {
     a.controls = true; a.autoplay = true;
     body.appendChild(a);
   } else if ((kind === 'doc' || kind === 'code' || ext === 'txt') && textExt.has(ext) && (item.size || 0) < 2 * 1024 * 1024) {
+    const bar = document.createElement('div');
+    bar.className = 'sys-note';
+    bar.style.marginBottom = '8px';
+    const editBtn = document.createElement('button');
+    editBtn.className = 'btn sm';
+    editBtn.textContent = '编辑文本';
+    editBtn.onclick = () => { closePreview(); actionEditText(item); };
+    bar.appendChild(editBtn);
+    body.appendChild(bar);
     const pre = document.createElement('pre');
     pre.textContent = '加载中…';
     body.appendChild(pre);
@@ -2899,6 +3151,23 @@ function ensureUploadCard() {
   }
   return card;
 }
+function enqueueUploadFile(file, dir, label) {
+  const card = ensureUploadCard();
+  const list = card.querySelector('.upload-list');
+  const item = {
+    file,
+    dir,
+    label: label || file.name,
+    el: document.createElement('div'),
+    done: false,
+  };
+  item.el.className = 'upload-item';
+  item.el.innerHTML =
+    '<div class="u-top"><span class="u-name">' + escapeHtml(item.label) + '</span><span class="u-pct">等待中</span></div>' +
+    '<div class="u-bar"><i></i></div>';
+  list.appendChild(item.el);
+  uploadQueue.push(item);
+}
 function uploadFiles(fileList) {
   const files = [...fileList];
   if (!files.length) return;
@@ -2906,22 +3175,33 @@ function uploadFiles(fileList) {
     toast('请先回到「全部文件」再上传', 'err');
     return;
   }
-  const card = ensureUploadCard();
-  const list = card.querySelector('.upload-list');
-  files.forEach((file) => {
-    const item = {
-      file,
-      dir: state.path,
-      el: document.createElement('div'),
-      done: false,
-    };
-    item.el.className = 'upload-item';
-    item.el.innerHTML =
-      '<div class="u-top"><span class="u-name">' + escapeHtml(file.name) + '</span><span class="u-pct">等待中</span></div>' +
-      '<div class="u-bar"><i></i></div>';
-    list.appendChild(item.el);
-    uploadQueue.push(item);
+  files.forEach((file) => enqueueUploadFile(file, state.path, file.name));
+  pumpUploads();
+}
+async function uploadFolderFiles(fileList) {
+  const files = [...fileList];
+  if (!files.length) return;
+  if (state.view !== 'all') {
+    toast('请先回到「全部文件」再上传', 'err');
+    return;
+  }
+  const prepared = files.map((file) => {
+    const relRaw = String(file.webkitRelativePath || file.name).replace(/\\/g, '/');
+    const parts = relRaw.split('/').filter(Boolean);
+    parts.pop();
+    const dir = [state.path, parts.join('/')].filter(Boolean).join('/');
+    return { file, dir, label: relRaw };
   });
+  const dirs = [...new Set(prepared.map((x) => x.dir))];
+  try {
+    for (const dir of dirs) {
+      await api(API + '/mkdirs', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: dir }),
+      });
+    }
+  } catch (e) { toast(e.message, 'err'); return; }
+  prepared.forEach((x) => enqueueUploadFile(x.file, x.dir, x.label));
   pumpUploads();
 }
 function pumpUploads() {
@@ -3068,6 +3348,10 @@ function bindEvents() {
   $('btnRefresh').onclick = () => load();
   $('btnNewFolder').onclick = actionNewFolder;
   $('btnUpload').onclick = () => $('filePicker').click();
+  $('btnUploadFolder').onclick = () => $('folderPicker').click();
+  $('folderPicker').onchange = (e) => { uploadFolderFiles(e.target.files); e.target.value = ''; };
+  const pvBtn = $('previewVersions');
+  if (pvBtn) pvBtn.onclick = () => { const it = previewList[previewIndex]; if (it) { closePreview(); actionVersions(it); } };
   $('btnClearTrash').onclick = actionEmptyTrash;
   $('btnDeleteMode').onclick = () => {
     state.deleteMode = true;

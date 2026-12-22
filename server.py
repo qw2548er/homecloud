@@ -53,9 +53,17 @@ TRASH = ".trash"
 SHARES_FILE = ".shares.json"
 BSHARES_FILE = ".bshares.json"
 GUESTS_FILE = ".guests.json"
+FAVORITES_FILE = ".favorites.json"
+RECENT_FILE = ".recent.json"
+VERSIONS = ".hc-versions"
 GUEST_DIR = "访客备份"
+TEXT_EXT = {"txt", "md", "markdown", "json", "js", "ts", "jsx", "tsx", "css", "html", "htm",
+            "xml", "yml", "yaml", "log", "csv", "ini", "cfg", "conf", "py", "sh", "bat",
+            "c", "cpp", "h", "java", "go", "rs", "sql", "toml", "env", "srt", "vtt"}
+APPEARANCE_THEMES = {"default", "ocean", "sakura", "nord", "dark", "amber"}
+APPEARANCE_DENSITIES = {"normal", "compact"}
 CHUNK = 1 << 20
-VERSION = "3.1.0"
+VERSION = "4.0.0"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -90,7 +98,7 @@ MIME_OVERRIDE = {
 # ---------------- 设置 / 自启 / 内网穿透 ----------------
 def default_settings():
     return {"autostart": False, "tunnel": {"enabled": False}, "root": "", "port": 8899,
-            "appearance": {"color": "#2563eb", "icon": "cloud"}}
+            "appearance": {"color": "#2563eb", "icon": "cloud", "theme": "default", "density": "normal"}}
 
 
 def load_settings():
@@ -233,7 +241,13 @@ def get_appearance():
     icon = str(app.get("icon") or "cloud")
     if icon not in APPEARANCE_ICONS:
         icon = "cloud"
-    return {"color": color.lower(), "icon": icon}
+    theme = str(app.get("theme") or "default")
+    if theme not in APPEARANCE_THEMES:
+        theme = "default"
+    density = str(app.get("density") or "normal")
+    if density not in APPEARANCE_DENSITIES:
+        density = "normal"
+    return {"color": color.lower(), "icon": icon, "theme": theme, "density": density}
 
 
 def app_icon_svg(color, icon):
@@ -1655,6 +1669,7 @@ class Cloud:
         self.bshares_lock = threading.Lock()
         self._usage_cache = None
         self._usage_ts = 0
+        self._meta_lock = threading.Lock()
         os.makedirs(self._root, exist_ok=True)
         os.makedirs(os.path.join(self._root, TRASH), exist_ok=True)
         self._cleanup_temp()
@@ -1722,7 +1737,8 @@ class Cloud:
         except OSError as e:
             raise ValueError("无法读取文件夹：%s" % e)
         for name in names:
-            if name in (TRASH, SHARES_FILE, BSHARES_FILE, GUESTS_FILE):
+            if name in (TRASH, SHARES_FILE, BSHARES_FILE, GUESTS_FILE,
+                        FAVORITES_FILE, RECENT_FILE, VERSIONS):
                 continue
             if name.startswith(".hcpart-"):
                 continue
@@ -1741,26 +1757,76 @@ class Cloud:
             return []
         kw = keyword.lower()
         results = []
+        seen = set()
         scanned = 0
+        content_files = 0
+        content_bytes = 0
+        skip_names = (TRASH, SHARES_FILE, BSHARES_FILE, GUESTS_FILE,
+                      FAVORITES_FILE, RECENT_FILE, VERSIONS)
         for base, dirs, files in os.walk(self.root):
-            dirs[:] = [d for d in dirs if d != TRASH and not d.startswith(".hcpart-")]
+            dirs[:] = [d for d in dirs if d not in (TRASH, VERSIONS) and not d.startswith(".hcpart-")]
             rel_base = os.path.relpath(base, self.root)
             rel_base = "" if rel_base == "." else rel_base.replace(os.sep, "/")
             for name in dirs + files:
-                if name in (TRASH, SHARES_FILE, BSHARES_FILE, GUESTS_FILE):
+                if name in skip_names:
                     continue
                 if kw in name.lower():
                     abs_p = os.path.join(base, name)
                     e = entry_of(abs_p, name, name in dirs)
-                    e["path"] = (rel_base + "/" + name) if rel_base else name
+                    rel_norm = (rel_base + "/" + name) if rel_base else name
+                    e["path"] = rel_norm
                     e["dir"] = rel_base
+                    e["match"] = "name"
+                    results.append(e)
+                    seen.add(rel_norm)
+                    if len(results) >= 300:
+                        return self._sort_search(results)
+            for name in files:
+                if content_files >= 800 or content_bytes >= 64 * 1024 * 1024:
+                    break
+                if name in skip_names:
+                    continue
+                ext = ext_of(name)
+                if ext not in TEXT_EXT:
+                    continue
+                rel_norm = (rel_base + "/" + name) if rel_base else name
+                if rel_norm in seen:
+                    continue
+                abs_p = os.path.join(base, name)
+                try:
+                    sz = os.path.getsize(abs_p)
+                    if sz > 2 * 1024 * 1024:
+                        continue
+                    with open(abs_p, "rb") as f:
+                        raw = f.read(2 * 1024 * 1024 + 1)
+                except OSError:
+                    continue
+                if b"\x00" in raw or len(raw) > 2 * 1024 * 1024:
+                    continue
+                content_files += 1
+                content_bytes += len(raw)
+                text = raw.decode("utf-8", "ignore")
+                idx = text.lower().find(kw)
+                if idx >= 0:
+                    start = max(0, idx - 24)
+                    end = min(len(text), idx + len(keyword) + 48)
+                    snippet = re.sub(r"\s+", " ", text[start:end]).strip()
+                    e = entry_of(abs_p, name, False)
+                    e["path"] = rel_norm
+                    e["dir"] = rel_base
+                    e["match"] = "content"
+                    e["snippet"] = snippet
                     results.append(e)
                     if len(results) >= 300:
-                        return results
+                        break
             scanned += len(dirs) + len(files)
-            if scanned > 60000:
+            if scanned > 60000 or len(results) >= 300:
                 break
-        results.sort(key=lambda e: e["mtime"], reverse=True)
+        return self._sort_search(results)
+
+    @staticmethod
+    def _sort_search(results):
+        results.sort(key=lambda e: (0 if e.get("match") == "name" else 1, -e["mtime"]))
         return results
 
     def collect(self, kind):
@@ -1768,7 +1834,7 @@ class Cloud:
         results = []
         scanned = 0
         for base, dirs, files in os.walk(self.root):
-            dirs[:] = [d for d in dirs if d != TRASH and not d.startswith(".hcpart-")]
+            dirs[:] = [d for d in dirs if d not in (TRASH, VERSIONS) and not d.startswith(".hcpart-")]
             rel_base = os.path.relpath(base, self.root)
             rel_base = "" if rel_base == "." else rel_base.replace(os.sep, "/")
             for name in files:
@@ -2012,6 +2078,280 @@ class Cloud:
         for tid in os.listdir(troot):
             shutil.rmtree(os.path.join(troot, tid), ignore_errors=True)
         self._usage_cache = None
+
+    # ---------- 收藏 / 最近访问 / 文本 / 版本 / 重复文件 ----------
+    def _meta_load(self, filename):
+        p = os.path.join(self.root, filename)
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, list) else []
+        except Exception:
+            return []
+
+    def _meta_save(self, filename, data):
+        p = os.path.join(self.root, filename)
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, p)
+
+    def favorites_list(self):
+        out = []
+        for it in self._meta_load(FAVORITES_FILE):
+            rel = str(it.get("path") or "")
+            try:
+                abs_p, rel_norm = self.safe(rel)
+            except ValueError:
+                continue
+            if not rel_norm or not os.path.exists(abs_p):
+                continue
+            e = entry_of(abs_p, os.path.basename(abs_p), os.path.isdir(abs_p))
+            e["path"] = rel_norm
+            e["dir"] = "/".join(rel_norm.split("/")[:-1])
+            e["favorited"] = True
+            e["favorited_at"] = int(it.get("at") or 0)
+            out.append(e)
+        out.sort(key=lambda e: e.get("favorited_at", 0), reverse=True)
+        return out
+
+    def favorite_set(self, rel, action="toggle"):
+        abs_p, rel_norm = self.safe(rel)
+        if not rel_norm or not os.path.exists(abs_p):
+            raise ValueError("文件不存在")
+        with self._meta_lock:
+            data = self._meta_load(FAVORITES_FILE)
+            exists = any(x.get("path") == rel_norm for x in data if isinstance(x, dict))
+            if action == "remove" or (action == "toggle" and exists):
+                data = [x for x in data if x.get("path") != rel_norm]
+                favorited = False
+            else:
+                data = [x for x in data if x.get("path") != rel_norm]
+                data.insert(0, {"path": rel_norm, "at": int(time.time())})
+                data = data[:200]
+                favorited = True
+            self._meta_save(FAVORITES_FILE, data)
+        return {"favorited": favorited, "favorites": self.favorites_list()}
+
+    def recent_touch(self, rel):
+        abs_p, rel_norm = self.safe(rel)
+        if not rel_norm or not os.path.exists(abs_p):
+            raise ValueError("文件不存在")
+        with self._meta_lock:
+            data = self._meta_load(RECENT_FILE)
+            data = [x for x in data if x.get("path") != rel_norm]
+            data.insert(0, {"path": rel_norm, "at": int(time.time())})
+            self._meta_save(RECENT_FILE, data[:50])
+        return {"ok": True}
+
+    def recent_list(self):
+        out = []
+        for it in self._meta_load(RECENT_FILE):
+            rel = str(it.get("path") or "")
+            try:
+                abs_p, rel_norm = self.safe(rel)
+            except ValueError:
+                continue
+            if not rel_norm or not os.path.exists(abs_p):
+                continue
+            e = entry_of(abs_p, os.path.basename(abs_p), os.path.isdir(abs_p))
+            e["path"] = rel_norm
+            e["dir"] = "/".join(rel_norm.split("/")[:-1])
+            e["accessed_at"] = int(it.get("at") or 0)
+            out.append(e)
+        out.sort(key=lambda e: e.get("accessed_at", 0), reverse=True)
+        return out
+
+    def make_dirs(self, rel):
+        _abs_p, rel_norm = self.safe(rel)
+        if not rel_norm:
+            return ""
+        cur = self.root
+        for part in rel_norm.split("/"):
+            cur = os.path.join(cur, part)
+            if os.path.exists(cur):
+                if not os.path.isdir(cur):
+                    raise ValueError("路径里有同名文件：" + part)
+            else:
+                os.makedirs(cur)
+        return rel_norm
+
+    def read_text(self, rel):
+        abs_p, rel_norm = self.safe(rel)
+        if not os.path.isfile(abs_p):
+            raise ValueError("文件不存在")
+        if ext_of(os.path.basename(abs_p)) not in TEXT_EXT:
+            raise ValueError("这个类型不支持在线编辑")
+        size = os.path.getsize(abs_p)
+        if size > 2 * 1024 * 1024:
+            raise ValueError("文件太大（最多 2MB）")
+        with open(abs_p, "rb") as f:
+            raw = f.read()
+        if b"\x00" in raw:
+            raise ValueError("看起来是二进制文件，不能当文本编辑")
+        try:
+            content = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError("不是 UTF-8 文本，不能在线编辑")
+        return {"path": rel_norm, "content": content, "size": size,
+                "mtime": int(os.path.getmtime(abs_p))}
+
+    def save_text(self, rel, content):
+        abs_p, rel_norm = self.safe(rel)
+        if not os.path.isfile(abs_p):
+            raise ValueError("在线编辑只支持已存在的文本文件")
+        if ext_of(os.path.basename(abs_p)) not in TEXT_EXT:
+            raise ValueError("这个类型不支持在线编辑")
+        if not isinstance(content, str):
+            content = str(content or "")
+        raw = content.encode("utf-8")
+        if len(raw) > 2 * 1024 * 1024:
+            raise ValueError("内容太大（最多 2MB）")
+        self.save_version(rel_norm, "在线编辑前")
+        tmp = abs_p + ".hcpart-edit-" + uuid.uuid4().hex
+        try:
+            with open(tmp, "wb") as f:
+                f.write(raw)
+            try:
+                shutil.copymode(abs_p, tmp)
+            except OSError:
+                pass
+            os.replace(tmp, abs_p)
+        finally:
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+        self._usage_cache = None
+        e = entry_of(abs_p, os.path.basename(abs_p), False)
+        e["path"] = rel_norm
+        return e
+
+    def _version_dir(self, rel_norm):
+        return os.path.join(self.root, VERSIONS, hashlib.sha1(rel_norm.encode("utf-8")).hexdigest())
+
+    def save_version(self, rel, reason=""):
+        abs_p, rel_norm = self.safe(rel)
+        if not os.path.isfile(abs_p):
+            return 0
+        vdir = self._version_dir(rel_norm)
+        os.makedirs(vdir, exist_ok=True)
+        vid = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
+        shutil.copy2(abs_p, os.path.join(vdir, vid))
+        meta_p = os.path.join(vdir, "meta.json")
+        try:
+            with open(meta_p, "r", encoding="utf-8") as f:
+                meta = json.load(f)
+            if not isinstance(meta, list):
+                meta = []
+        except Exception:
+            meta = []
+        meta.insert(0, {"id": vid, "name": os.path.basename(abs_p), "rel": rel_norm,
+                        "size": os.path.getsize(abs_p), "mtime": int(os.path.getmtime(abs_p)),
+                        "saved_at": int(time.time()), "reason": reason or "保存前"})
+        for old in meta[20:]:
+            try:
+                os.remove(os.path.join(vdir, str(old.get("id"))))
+            except OSError:
+                pass
+        meta = meta[:20]
+        with open(meta_p, "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False, indent=1)
+        return len(meta)
+
+    def list_versions(self, rel):
+        _abs_p, rel_norm = self.safe(rel)
+        vdir = self._version_dir(rel_norm)
+        try:
+            with open(os.path.join(vdir, "meta.json"), "r", encoding="utf-8") as f:
+                meta = json.load(f)
+        except Exception:
+            meta = []
+        if not isinstance(meta, list):
+            meta = []
+        return [m for m in meta if isinstance(m, dict)
+                and os.path.isfile(os.path.join(vdir, str(m.get("id"))))]
+
+    def version_file(self, rel, vid):
+        _abs_p, rel_norm = self.safe(rel)
+        vid = str(vid or "")
+        if not re.fullmatch(r"[0-9A-Za-z._-]{6,80}", vid):
+            raise ValueError("版本号不合法")
+        p = os.path.join(self._version_dir(rel_norm), vid)
+        if not os.path.isfile(p):
+            raise ValueError("历史版本不存在")
+        return p
+
+    def restore_version(self, rel, vid):
+        abs_p, rel_norm = self.safe(rel)
+        src = self.version_file(rel_norm, vid)
+        if os.path.isfile(abs_p):
+            self.save_version(rel_norm, "恢复历史版本前")
+        tmp = abs_p + ".hcpart-restore-" + uuid.uuid4().hex
+        os.makedirs(os.path.dirname(abs_p), exist_ok=True)
+        shutil.copy2(src, tmp)
+        os.replace(tmp, abs_p)
+        self._usage_cache = None
+        e = entry_of(abs_p, os.path.basename(abs_p), False)
+        e["path"] = rel_norm
+        return e
+
+    def find_duplicates(self, max_files=30000):
+        by_size = {}
+        scanned = 0
+        skip_names = (SHARES_FILE, BSHARES_FILE, GUESTS_FILE, FAVORITES_FILE, RECENT_FILE)
+        for base, dirs, files in os.walk(self.root):
+            dirs[:] = [d for d in dirs if d not in (TRASH, VERSIONS) and not d.startswith(".hcpart-")]
+            rel_base = os.path.relpath(base, self.root)
+            rel_base = "" if rel_base == "." else rel_base.replace(os.sep, "/")
+            for name in files:
+                if name in skip_names:
+                    continue
+                p = os.path.join(base, name)
+                try:
+                    if os.path.islink(p):
+                        continue
+                    st = os.stat(p)
+                except OSError:
+                    continue
+                if st.st_size <= 0:
+                    continue
+                rel_norm = (rel_base + "/" + name) if rel_base else name
+                by_size.setdefault(st.st_size, []).append((rel_norm, p, int(st.st_mtime)))
+                scanned += 1
+                if scanned >= max_files:
+                    break
+            if scanned >= max_files:
+                break
+        groups = []
+        total_wasted = 0
+        for size, items in by_size.items():
+            if len(items) < 2:
+                continue
+            by_hash = {}
+            for rel_norm, p, mtime in items:
+                try:
+                    h = hashlib.sha1()
+                    with open(p, "rb") as f:
+                        for chunk in iter(lambda: f.read(1 << 20), b""):
+                            h.update(chunk)
+                    digest = h.hexdigest()
+                except OSError:
+                    continue
+                by_hash.setdefault(digest, []).append({
+                    "path": rel_norm, "name": os.path.basename(p),
+                    "dir": "/".join(rel_norm.split("/")[:-1]),
+                    "size": size, "mtime": mtime})
+            for digest, arr in by_hash.items():
+                if len(arr) >= 2:
+                    wasted = size * (len(arr) - 1)
+                    groups.append({"hash": digest, "size": size, "count": len(arr),
+                                   "wasted": wasted, "files": arr})
+                    total_wasted += wasted
+        groups.sort(key=lambda g: (-g["wasted"], -g["size"]))
+        return {"groups": groups[:100], "total_groups": len(groups),
+                "total_wasted": total_wasted, "scanned": scanned}
 
     def purge_old_trash(self, days):
         """清理超过 days 天的回收站条目（管理员和每个用户的 .trash 都清）。"""
@@ -2988,6 +3328,11 @@ class Handler(BaseHTTPRequestHandler):
                             f.write(chunk)
                             remaining -= len(chunk)
                         self.rfile.readline()
+            if existed:
+                try:
+                    self.cloud.save_version(rel, "WebDAV 覆盖前")
+                except Exception:
+                    pass
             os.replace(tmp, abs_target)
         except Exception:
             try:
@@ -3229,6 +3574,23 @@ class Handler(BaseHTTPRequestHandler):
                              ua=self.headers.get("User-Agent") or "")
                 return self.need_auth()
 
+            if path == "/api/favorites":
+                return self.json({"ok": True, "items": self.cloud.favorites_list()})
+            if path == "/api/recent":
+                return self.json({"ok": True, "items": self.cloud.recent_list()})
+            if path == "/api/versions":
+                rel = (q.get("path") or [""])[0]
+                return self.json({"ok": True, "versions": self.cloud.list_versions(rel)})
+            if path == "/api/version/download":
+                rel = (q.get("path") or [""])[0]
+                vid = (q.get("id") or [""])[0]
+                vp = self.cloud.version_file(rel, vid)
+                return self.send_fs_file(vp, download=os.path.basename(rel) + "." + vid)
+            if path == "/api/text":
+                rel = (q.get("path") or [""])[0]
+                return self.json({"ok": True, "text": self.cloud.read_text(rel)})
+            if path == "/api/duplicates":
+                return self.json({"ok": True, "result": self.cloud.find_duplicates()})
             if path == "/api/tasks":
                 tasks = getattr(self.server, "tasks", None)
                 data = tasks.status() if tasks else {"offline": [], "extract": []}
@@ -3952,11 +4314,41 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("颜色要写成 #RRGGBB")
                 if icon not in APPEARANCE_ICONS:
                     raise ValueError("不支持的图标")
+                theme = str(data.get("theme") or "default").strip()
+                density = str(data.get("density") or "normal").strip()
+                if theme not in APPEARANCE_THEMES:
+                    raise ValueError("不支持的美化包")
+                if density not in APPEARANCE_DENSITIES:
+                    raise ValueError("不支持的界面尺寸")
                 settings = load_settings()
-                settings["appearance"] = {"color": color.lower(), "icon": icon}
+                settings["appearance"] = {"color": color.lower(), "icon": icon,
+                                          "theme": theme, "density": density}
                 save_settings(settings)
                 return self.ok(appearance=get_appearance())
 
+            if path == "/api/favorites":
+                self.require_write()
+                data = self.read_json()
+                return self.ok(**self.cloud.favorite_set(str(data.get("path") or ""),
+                                                          str(data.get("action") or "toggle")))
+            if path == "/api/recent":
+                self.require_write()
+                data = self.read_json()
+                return self.ok(**self.cloud.recent_touch(str(data.get("path") or "")))
+            if path == "/api/mkdirs":
+                self.require_write()
+                data = self.read_json()
+                return self.ok(path=self.cloud.make_dirs(str(data.get("path") or "")))
+            if path == "/api/text":
+                self.require_write()
+                data = self.read_json()
+                return self.ok(file=self.cloud.save_text(str(data.get("path") or ""),
+                                                         data.get("content") or ""))
+            if path == "/api/version/restore":
+                self.require_write()
+                data = self.read_json()
+                return self.ok(file=self.cloud.restore_version(str(data.get("path") or ""),
+                                                               str(data.get("id") or "")))
             if path == "/api/upload":
                 self.require_write()
                 return self.handle_upload(q)

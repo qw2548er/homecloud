@@ -589,3 +589,156 @@ a{color:var(--hc-accent)}
 .dirpick-empty{padding:14px;text-align:center;color:#93a2b8;font-size:12.5px}
 .dirpick-note{font-size:12px;color:#d97706;margin:0 0 8px}
 .pdf-frame{width:100%;height:68vh;border:0;border-radius:12px;background:#fff}
+
+/* ---------------- v4.0 新功能组件 ---------------- */
+.theme-row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.theme-chip{padding:7px 13px;border:1px solid var(--line);border-radius:999px;background:#fff;font-size:12.5px;color:#4a5c75;cursor:pointer;transition:.15s}
+.theme-chip:hover{border-color:#cfdcee}
+.theme-chip.active{border-color:var(--hc-accent);color:var(--hc-accent);background:#f2f7ff;font-weight:600}
+.edit-text{width:100%;min-height:46vh;max-height:56vh;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.5;border:1px solid #d9e2ee;border-radius:10px;padding:10px;background:#fff;color:#1f2937;resize:vertical;white-space:pre;overflow:auto;margin-bottom:12px;display:block}
+.ver-list{max-height:46vh;overflow:auto;margin-bottom:10px;display:flex;flex-direction:column;gap:2px}
+.ver-row{display:flex;gap:8px;align-items:center;padding:8px 4px;border-bottom:1px solid var(--line);font-size:12.5px}
+.ver-row .grow{flex:1;min-width:0;word-break:break-all}
+.dup-list{max-height:46vh;overflow:auto;margin-bottom:10px;display:flex;flex-direction:column;gap:8px}
+.dup-group{border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:#fafcff}
+.dup-head{font-size:12px;font-weight:600;color:var(--accent-2);margin-bottom:4px}
+.dup-row{display:flex;align-items:center;gap:8px;padding:4px 0;font-size:12px}
+.dup-path{flex:1;min-width:0;word-break:break-all;color:var(--muted)}
+.dialog{max-height:86vh;overflow:auto}
+.btn{transition:background .15s,border-color .15s,color .15s,transform .12s,box-shadow .15s}
+.btn:hover{box-shadow:0 2px 8px rgba(20,40,80,.06)}
+.btn:active{transform:translateY(1px)}
+.btn.primary{background:var(--hc-accent);border-color:var(--hc-accent)}
+
+/* ---------------- 美化包（主题变量） ---------------- */
+html[data-theme="ocean"]{
+  --bg:#e8f6f4;--panel:#ffffff;--side:#123d44;--side-2:#0c2f35;--side-text:#a9d7d9;--side-active:#1a5058;
+  --accent:#0d9488;--accent-2:#0f766e;--text:#1d2e2f;--muted:#6d8587;--line:#d9ebea;--hover:#f1faf8;--sel:#d3f0ec;
+  --shadow:0 14px 34px rgba(15,70,65,.14);--radius:12px;
+}
+html[data-theme="sakura"]{
+  --bg:#fdf1f6;--panel:#ffffff;--side:#4a1d33;--side-2:#3d152a;--side-text:#e7b9cd;--side-active:#5e2941;
+  --accent:#db2777;--accent-2:#be185d;--text:#3a2230;--muted:#9a7a8a;--line:#f3dce6;--hover:#fff6fa;--sel:#fde0ec;
+  --shadow:0 14px 34px rgba(120,30,70,.12);--radius:12px;
+}
+html[data-theme="nord"]{
+  --bg:#eef2f8;--panel:#ffffff;--side:#2e3440;--side-2:#272c36;--side-text:#b8c4d6;--side-active:#3b4252;
+  --accent:#5e81ac;--accent-2:#4c6f99;--text:#2e3440;--muted:#7b8799;--line:#dfe6ef;--hover:#f3f7fb;--sel:#dfe9f5;
+  --shadow:0 14px 34px rgba(30,45,70,.12);--radius:12px;
+}
+html[data-theme="amber"]{
+  --bg:#fbf3e8;--panel:#ffffff;--side:#3c2a1a;--side-2:#312115;--side-text:#d8c2a8;--side-active:#4e3824;
+  --accent:#d97706;--accent-2:#b45309;--text:#33261a;--muted:#978470;--line:#efe0cd;--hover:#fdf7ee;--sel:#fae8cf;
+  --shadow:0 14px 34px rgba(80,50,10,.14);--radius:12px;
+}
+html[data-theme="dark"]{
+  --bg:#11151d;--panel:#171c26;--side:#0d1118;--side-2:#090c12;--side-text:#a7b3c9;--side-active:#26324a;
+  --accent:#6ea8ff;--accent-2:#4f8df9;--text:#e6edf7;--muted:#93a1b7;--line:#2a3342;--hover:#202838;--sel:#243552;
+  --danger:#ff6b6b;--ok:#3ddc84;--shadow:0 18px 44px rgba(0,0,0,.55);--radius:12px;
+}
+html[data-theme]:not([data-theme="default"]) .sys-page,
+html[data-theme]:not([data-theme="default"]) .task-page,
+html[data-theme]:not([data-theme="default"]) .backup-page,
+html[data-theme]:not([data-theme="default"]) .server-page{background:var(--bg)}
+html[data-theme]:not([data-theme="default"]) .toolbar{background:var(--panel)}
+html[data-theme]:not([data-theme="default"]) .content{background:var(--panel)}
+html[data-theme]:not([data-theme="default"]) .table-head{background:var(--panel)}
+html[data-theme]:not([data-theme="default"]) .statusbar{background:var(--bg);border-color:var(--line)}
+html[data-theme]:not([data-theme="dark"]) .content{background:var(--panel)}
+html[data-theme]:not([data-theme="default"]) .name-text{color:var(--text)}
+html[data-theme]:not([data-theme="default"]) .row:hover .name-text{color:var(--text)}
+html[data-theme]:not([data-theme="default"]) .sys-card-head,
+html[data-theme]:not([data-theme="default"]) .sys-kv>b,
+html[data-theme]:not([data-theme="default"]) .sys-kv,
+html[data-theme]:not([data-theme="default"]) .row,
+html[data-theme]:not([data-theme="default"]) .crumb,
+html[data-theme]:not([data-theme="default"]) .icon-btn{color:var(--text)}
+html[data-theme]:not([data-theme="default"]) .sys-kv>span,
+html[data-theme]:not([data-theme="default"]) .name-sub,
+html[data-theme]:not([data-theme="default"]) .sys-note,
+html[data-theme]:not([data-theme="default"]) .sys-sub,
+html[data-theme]:not([data-theme="default"]) .sv-sub{color:var(--muted)}
+
+/* 暗色细节 */
+html[data-theme="dark"] .topbar,
+html[data-theme="dark"] .toolbar,
+html[data-theme="dark"] .content,
+html[data-theme="dark"] .table-head,
+html[data-theme="dark"] .statusbar,
+html[data-theme="dark"] .sys-page,
+html[data-theme="dark"] .task-page,
+html[data-theme="dark"] .backup-page,
+html[data-theme="dark"] .server-page{background:var(--panel);color:var(--text);border-color:var(--line)}
+html[data-theme="dark"] .sys-card,
+html[data-theme="dark"] .task-card,
+html[data-theme="dark"] .upload-card,
+html[data-theme="dark"] .sv-metric,
+html[data-theme="dark"] .sv-chart,
+html[data-theme="dark"] .dirpick-list,
+html[data-theme="dark"] .dialog,
+html[data-theme="dark"] .login-card,
+html[data-theme="dark"] .ctx,
+html[data-theme="dark"] .dup-group,
+html[data-theme="dark"] .theme-chip,
+html[data-theme="dark"] .seg,
+html[data-theme="dark"] .btn,
+html[data-theme="dark"] .sys-input,
+html[data-theme="dark"] .type-icon.file{background:#1e2532;border-color:#2f3a4c;color:var(--text)}
+html[data-theme="dark"] .btn:hover{background:#273142;border-color:#3d4c63}
+html[data-theme="dark"] .icon-btn:hover{background:#253043}
+html[data-theme="dark"] .sys-input,
+html[data-theme="dark"] .dialog input[type=text],
+html[data-theme="dark"] .dialog input[type=password],
+html[data-theme="dark"] .login-card input,
+html[data-theme="dark"] .edit-text,
+html[data-theme="dark"] textarea,
+html[data-theme="dark"] select{background:#141a24;border-color:#334055;color:#e6edf7}
+html[data-theme="dark"] .theme-chip.active{border-color:var(--hc-accent);color:var(--hc-accent);background:#1d2c45}
+html[data-theme="dark"] .sys-note,
+html[data-theme="dark"] .name-sub,
+html[data-theme="dark"] .dialog p,
+html[data-theme="dark"] .sys-kv>span,
+html[data-theme="dark"] .count{color:var(--muted)}
+html[data-theme="dark"] .sys-kv>b,
+html[data-theme="dark"] .sys-card-head,
+html[data-theme="dark"] .dialog h3,
+html[data-theme="dark"] .name-text,
+html[data-theme="dark"] .row:hover .name-text{color:var(--text)}
+html[data-theme="dark"] .stat-row{background:#182030;border-color:#2a3342;color:var(--text)}
+html[data-theme="dark"] .table-head{color:var(--muted)}
+html[data-theme="dark"] .file-list::-webkit-scrollbar-thumb{background:#334055;border-color:#1e2532}
+html[data-theme="dark"] .pill.off{background:#273142;color:#a8b5c9}
+html[data-theme="dark"] .pill.ok{background:#143326;color:#5ee29b}
+html[data-theme="dark"] .pill.err{background:#3a1d20;color:#ff8f8f}
+html[data-theme="dark"] .sv-term,html[data-theme="dark"] .sv-pre{background:#0b1018;border:1px solid #2a3342}
+html[data-theme="dark"] .row:hover{background:var(--hover)}
+html[data-theme="dark"] .ctx button{color:var(--text)}
+html[data-theme="dark"] .ctx button:hover{background:#253043;color:var(--accent)}
+html[data-theme="dark"] .ctx .sep{background:#2a3342}
+
+/* ---------------- 界面尺寸：紧凑 ---------------- */
+html[data-density="compact"] body{font-size:13px}
+html[data-density="compact"] .topbar{height:54px}
+html[data-density="compact"] .toolbar{height:42px}
+html[data-density="compact"] .nav-item{padding:8px 12px}
+html[data-density="compact"] .row{height:44px}
+html[data-density="compact"] .btn{height:32px;padding:0 11px}
+html[data-density="compact"] .icon-btn{width:30px;height:30px}
+html[data-density="compact"] .sys-page,
+html[data-density="compact"] .task-page,
+html[data-density="compact"] .backup-page,
+html[data-density="compact"] .server-page{padding:14px 16px}
+html[data-density="compact"] .sys-card{padding:14px 16px 12px}
+html[data-density="compact"] .sv-metric{padding:9px 11px}
+html[data-density="compact"] .dialog{padding:18px 18px 14px}
+
+.ctx{max-height:86vh;overflow:auto}
+html[data-theme="dark"] .search{background:#1e2532;border-color:#2f3a4c}
+html[data-theme="dark"] .search input{background:transparent;color:var(--text)}
+html[data-theme="dark"] .search input::placeholder{color:var(--muted)}
+html[data-theme="dark"] .sys-tabs{background:#1e2532;border-color:#2f3a4c}
+html[data-theme="dark"] .sys-tab{color:var(--muted)}
+html[data-theme="dark"] .sys-tab.active{background:#273142;color:var(--text)}
+html[data-theme="dark"] .sys-subtitle,html[data-theme="dark"] .sv-tab{color:var(--muted)}
+html[data-theme="dark"] .sv-tab{background:#1e2532;border-color:#2f3a4c}
+html[data-theme="dark"] .sv-tab.active{background:var(--hc-accent);color:#fff}
