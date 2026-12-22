@@ -42,6 +42,10 @@ const state = {
   newTheme: null,
   newDensity: null,
   dragMode: false,
+  tray: [],
+  traySelected: new Set(),
+  trayCollapsed: false,
+  trayDragOpen: false,
 };
 const THEME_PACKS = {
   default: { name: '晴空蓝', color: '#2563eb' },
@@ -554,7 +558,7 @@ function renderList() {
       : '<button class="icon-btn" data-act="more" title="更多"><svg><use href="#i-more"/></svg></button>';
     return (
       '<div class="row' + (sel ? ' selected' : '') + '" data-path="' + escapeHtml(item._path) + '" data-dir="' + (item.is_dir ? '1' : '0') + '"' +
-        (state.view === 'all' && !state.search && !(state.me && state.me.readonly) ? ' draggable="true"' : '') + '>' +
+        (['all', 'image', 'video', 'doc', 'favorites', 'recent'].includes(state.view) && !(state.me && state.me.readonly) ? ' draggable="true"' : '') + '>' +
         '<label class="chk"><input type="checkbox"' + (sel ? ' checked' : '') + '></label>' +
         '<div class="name-cell">' +
           (state.viewMode === 'grid' ? thumbIconHtml(item) : typeIconHtml(item)) +
@@ -1925,6 +1929,100 @@ function renderSystemCards() {
   syncAppearanceControls();
 }
 
+function trayStage(items) {
+  let added = 0;
+  (items || []).forEach((it) => {
+    if (!it || !it.path) return;
+    if (!state.tray.some((x) => x.path === it.path)) {
+      state.tray.unshift({
+        path: it.path,
+        name: it.name || String(it.path).split('/').pop(),
+        is_dir: !!it.is_dir,
+        from: it.from || '',
+      });
+      added++;
+    }
+  });
+  if (added) {
+    state.trayCollapsed = false;
+    toast('已暂存 ' + added + ' 项到拖拽小窗', 'ok');
+  }
+  renderTray();
+}
+function trayStageFromPaths(paths) {
+  const items = (paths || []).map((p) => {
+    const e = state.entries.find((x) => x._path === p);
+    if (e) return { path: e._path, name: e.name, is_dir: !!e.is_dir, from: e._dir || '' };
+    const t = state.tray.find((x) => x.path === p);
+    if (t) return t;
+    const idx = p.lastIndexOf('/');
+    return { path: p, name: idx >= 0 ? p.slice(idx + 1) : p, is_dir: false,
+             from: idx >= 0 ? p.slice(0, idx) : '' };
+  });
+  trayStage(items);
+}
+function actionStageTray(item) {
+  const paths = state.selected.has(item._path) && state.selected.size > 1 ? [...state.selected] : [item._path];
+  trayStageFromPaths(paths);
+}
+function renderTray() {
+  const box = $('dragTray');
+  if (!box) return;
+  const show = state.tray.length > 0 || state.trayDragOpen;
+  if (!show) { box.hidden = true; return; }
+  box.hidden = false;
+  box.classList.toggle('collapsed', !!state.trayCollapsed);
+  const countEl = $('dragTrayCount');
+  if (countEl) {
+    countEl.textContent = state.tray.length ? (state.tray.length + ' 项 · 已选 ' + state.traySelected.size) : '空';
+  }
+  const body = $('dragTrayBody');
+  if (!body) return;
+  if (!state.tray.length) {
+    body.innerHTML = '<div class="tray-empty">拖到这里暂存，再去找目标文件夹</div>';
+    return;
+  }
+  const groups = new Map();
+  state.tray.forEach((it) => {
+    const k = it.from || '';
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(it);
+  });
+  let html = '<div class="tray-tools"><button class="tray-link" id="traySelAll">全选</button>' +
+    '<button class="tray-link" id="traySelNone">取消选择</button></div>';
+  groups.forEach((items, from) => {
+    html += '<div class="tray-group"><div class="tray-group-head">来自：' + escapeHtml(from || '根目录') + '</div>';
+    items.forEach((it) => {
+      const sel = state.traySelected.has(it.path);
+      html += '<div class="tray-item' + (sel ? ' selected' : '') + '" data-tray-path="' + escapeHtml(it.path) + '" draggable="true">' +
+        '<input type="checkbox" class="tray-chk" data-tray-chk="' + escapeHtml(it.path) + '"' + (sel ? ' checked' : '') + '>' +
+        '<span class="tray-name">' + (it.is_dir ? '📁 ' : '📄 ') + escapeHtml(it.name) + '</span>' +
+        '<button class="tray-rm" data-tray-rm="' + escapeHtml(it.path) + '" title="移出小窗">×</button></div>';
+    });
+    html += '</div>';
+  });
+  body.innerHTML = html;
+  body.querySelectorAll('[data-tray-chk]').forEach((cb) => {
+    cb.onchange = () => {
+      const p = cb.getAttribute('data-tray-chk');
+      if (cb.checked) state.traySelected.add(p); else state.traySelected.delete(p);
+      renderTray();
+    };
+  });
+  body.querySelectorAll('[data-tray-rm]').forEach((b) => {
+    b.onclick = (ev) => {
+      ev.stopPropagation();
+      const p = b.getAttribute('data-tray-rm');
+      state.tray = state.tray.filter((x) => x.path !== p);
+      state.traySelected.delete(p);
+      renderTray();
+    };
+  });
+  const all = $('traySelAll'), none = $('traySelNone');
+  if (all) all.onclick = () => { state.traySelected = new Set(state.tray.map((x) => x.path)); renderTray(); };
+  if (none) none.onclick = () => { state.traySelected.clear(); renderTray(); };
+}
+
 async function actionDuplicates() {
   const d = $('dialog');
   const render = async () => {
@@ -2773,7 +2871,7 @@ async function actionDeleteSelected() {
   } catch (e) { toast(e.message, 'err'); }
 }
 
-async function movePathsToFolder(paths, dest) {
+async function movePathsToFolder(paths, dest, fromTray) {
   if (!paths || !paths.length || !dest) return;
   try {
     const j = await api(API + '/transfer', {
@@ -2784,6 +2882,11 @@ async function movePathsToFolder(paths, dest) {
     state.selected.clear();
     state.deleteMode = false;
     state.dirSizes = {};
+    if (fromTray) {
+      state.tray = state.tray.filter((x) => !paths.includes(x.path));
+      paths.forEach((p) => state.traySelected.delete(p));
+      renderTray();
+    }
     await load();
   } catch (e) { toast(e.message, 'err'); }
 }
@@ -2956,6 +3059,7 @@ async function openCtx(item, x, y) {
     if (!item.is_dir) html += itemBtn('versions', 'i-clock', '历史版本…');
     const fav = (state.favPaths && state.favPaths.has(item._path)) || item.favorited;
     html += itemBtn('favorite', 'i-star', fav ? '取消收藏' : '收藏');
+    html += itemBtn('tray', 'i-folder', '暂存到拖拽小窗');
     html += itemBtn('move', 'i-folder', '移动到…');
     html += itemBtn('copy', 'i-file', '复制到…');
     html += '<div class="sep"></div>';
@@ -2978,6 +3082,7 @@ async function openCtx(item, x, y) {
       else if (act === 'edit') actionEditText(item);
       else if (act === 'versions') actionVersions(item);
       else if (act === 'favorite') await actionFavorite(item);
+      else if (act === 'tray') actionStageTray(item);
       else if (act === 'move' || act === 'copy') await actionTransfer([item._path], act);
       else if (act === 'rename') actionRename(item);
       else if (act === 'delete') {
@@ -3464,34 +3569,58 @@ function bindEvents() {
 
   // 文件列表交互
   const listEl = $('fileList');
-  // ---------- 长按文件拖到文件夹（手机长按；电脑原生拖拽） ----------
-  const canDragToFolder = () => state.view === 'all' && !state.search && !(state.me && state.me.readonly);
+  // ---------- 长按 / 拖拽整理 & 拖拽小窗 ----------
+  const canDragToFolder = () => ['all', 'image', 'video', 'doc', 'favorites', 'recent'].includes(state.view) && !(state.me && state.me.readonly);
+  const crumbsEl = $('crumbs');
+  const trayEl = $('dragTray');
   const dc = {
     timer: null, active: false, item: null, row: null, paths: [],
-    startX: 0, startY: 0, x: 0, y: 0, target: '', ghost: null,
-    auto: null, hoverRow: null, suppressClickUntil: 0, lastTouch: 0,
-    pendingItem: null, pendingRow: null,
-  };
-  const clearDragHover = () => {
-    if (dc.hoverRow) dc.hoverRow.classList.remove('dragover-folder');
-    if (dc.row) dc.row.classList.remove('drag-source');
-    dc.hoverRow = null;
+    startX: 0, startY: 0, x: 0, y: 0, target: '', targetKind: '', targetEl: null, ghost: null,
+    auto: null, suppressClickUntil: 0, lastTouch: 0,
+    pendingItem: null, pendingRow: null, fromTray: false, trayEl: null,
   };
   const stopAutoScroll = () => {
     if (dc.auto) { clearInterval(dc.auto); dc.auto = null; }
   };
-  const targetFolderAt = (x, y) => {
-    const el = document.elementFromPoint(x, y);
-    const row = el && el.closest ? el.closest('.row[data-dir="1"]') : null;
-    if (!row || !listEl.contains(row)) return null;
-    const path = row.getAttribute('data-path') || '';
-    if (!path) return null;
+  const validDropTarget = (path) => {
     for (const p of dc.paths) {
-      if (path === p) return null;
+      if (path === p) return false;
       const src = state.entries.find((e) => e._path === p);
-      if (src && src.is_dir && path.startsWith(p + '/')) return null;
+      const tr = state.tray.find((x) => x.path === p);
+      const isDir = src ? !!src.is_dir : !!(tr && tr.is_dir);
+      if (isDir && (path === p || path.startsWith(p + '/'))) return false;
     }
-    return { path, row };
+    return true;
+  };
+  const dropTargetAt = (x, y) => {
+    const el = document.elementFromPoint(x, y);
+    if (!el || !el.closest) return null;
+    const tr = el.closest('#dragTray');
+    if (tr) return { kind: 'tray', path: '__tray__', el: tr };
+    const crumb = el.closest('#crumbs .crumb[data-path]');
+    if (crumb) {
+      const path = crumb.getAttribute('data-path') || '';
+      if (!validDropTarget(path)) return null;
+      return { kind: 'crumb', path, el: crumb };
+    }
+    const row = el.closest('.row[data-dir="1"]');
+    if (row && listEl.contains(row)) {
+      const path = row.getAttribute('data-path') || '';
+      if (!path || !validDropTarget(path)) return null;
+      return { kind: 'folder', path, el: row };
+    }
+    return null;
+  };
+  const applyDragHit = (hit) => {
+    if (dc.targetEl && (!hit || hit.el !== dc.targetEl)) {
+      dc.targetEl.classList.remove('dragover-folder', 'drag-crumb-over', 'tray-drop');
+    }
+    dc.targetEl = hit ? hit.el : null;
+    dc.targetKind = hit ? hit.kind : '';
+    dc.target = hit ? hit.path : '';
+    if (hit) {
+      hit.el.classList.add(hit.kind === 'folder' ? 'dragover-folder' : (hit.kind === 'crumb' ? 'drag-crumb-over' : 'tray-drop'));
+    }
   };
   const updateDragPosition = (x, y) => {
     dc.x = x; dc.y = y;
@@ -3499,15 +3628,12 @@ function bindEvents() {
       dc.ghost.style.left = x + 'px';
       dc.ghost.style.top = y + 'px';
     }
-    const hit = targetFolderAt(x, y);
-    if (dc.hoverRow && (!hit || hit.row !== dc.hoverRow)) dc.hoverRow.classList.remove('dragover-folder');
-    dc.hoverRow = hit ? hit.row : null;
-    dc.target = hit ? hit.path : '';
-    if (hit) hit.row.classList.add('dragover-folder');
+    applyDragHit(dropTargetAt(x, y));
     const rect = listEl.getBoundingClientRect();
     if (!dc.auto) {
       dc.auto = setInterval(() => {
         if (!dc.active) { stopAutoScroll(); return; }
+        if (dc.targetKind === 'tray') return;
         if (dc.y < rect.top + 64) listEl.scrollTop -= 14;
         else if (dc.y > rect.bottom - 64) listEl.scrollTop += 14;
       }, 60);
@@ -3515,35 +3641,56 @@ function bindEvents() {
   };
   const finishDrag = (drop) => {
     if (!dc.active) return;
-    const target = dc.target;
-    const paths = dc.paths.slice();
-    const hover = dc.hoverRow;
+    const target = dc.target, targetKind = dc.targetKind;
+    const paths = dc.paths.slice(), fromTray = dc.fromTray;
     dc.active = false;
     if (dc.timer) { clearTimeout(dc.timer); dc.timer = null; }
     stopAutoScroll();
-    if (hover) hover.classList.remove('dragover-folder');
+    if (dc.targetEl) dc.targetEl.classList.remove('dragover-folder', 'drag-crumb-over', 'tray-drop');
     if (dc.row) dc.row.classList.remove('drag-source');
+    if (dc.trayEl) dc.trayEl.classList.remove('drag-source');
     if (dc.ghost) { dc.ghost.remove(); dc.ghost = null; }
-    dc.paths = []; dc.item = null; dc.row = null; dc.target = ''; dc.hoverRow = null;
-    if (drop && target && paths.length) {
-      dc.suppressClickUntil = Date.now() + 900;
-      movePathsToFolder(paths, target);
+    dc.paths = []; dc.item = null; dc.row = null; dc.trayEl = null;
+    dc.target = ''; dc.targetKind = ''; dc.targetEl = null; dc.fromTray = false;
+    state.trayDragOpen = false;
+    if (drop && paths.length) {
+      if (targetKind === 'tray') {
+        dc.suppressClickUntil = Date.now() + 900;
+        if (fromTray) toast('已经在拖拽小窗里啦', 'ok');
+        else trayStageFromPaths(paths);
+      } else if (target && targetKind !== 'tray') {
+        dc.suppressClickUntil = Date.now() + 900;
+        movePathsToFolder(paths, target, fromTray);
+      }
     }
+    renderTray();
   };
-  const startDrag = (item, row, x, y) => {
-    const useSel = state.selected.has(item._path) && state.selected.size > 1;
-    dc.paths = useSel ? [...state.selected] : [item._path];
-    dc.item = item; dc.row = row; dc.active = true; dc.target = ''; dc.hoverRow = null;
-    dc.x = x; dc.y = y;
-    if (dc.row) dc.row.classList.add('drag-source');
-    try { if (navigator.vibrate) navigator.vibrate(20); } catch (e) {}
+  const startDrag = (item, row, x, y, source, trayItemEl) => {
+    const fromTray = source === 'tray';
+    if (fromTray) {
+      const useSel = state.traySelected.has(item.path) && state.traySelected.size > 1;
+      dc.paths = useSel ? [...state.traySelected] : [item.path];
+      dc.trayEl = trayItemEl || null;
+      if (dc.trayEl) dc.trayEl.classList.add('drag-source');
+    } else {
+      const useSel = state.selected.has(item._path) && state.selected.size > 1;
+      dc.paths = useSel ? [...state.selected] : [item._path];
+      dc.row = row;
+      if (dc.row) dc.row.classList.add('drag-source');
+    }
+    dc.item = item; dc.active = true; dc.target = ''; dc.targetKind = ''; dc.targetEl = null;
+    dc.fromTray = fromTray; dc.x = x; dc.y = y;
+    state.trayDragOpen = true;
+    if (!fromTray) renderTray();
+    else if (trayEl) trayEl.hidden = false;
+    try { if (!fromTray && navigator.vibrate) navigator.vibrate(20); } catch (e) {}
     const ghost = document.createElement('div');
     ghost.className = 'drag-ghost';
-    ghost.textContent = dc.paths.length > 1 ? ('移动 ' + dc.paths.length + ' 项') : ('移动：' + item.name);
+    ghost.textContent = dc.paths.length > 1 ? ('移动 ' + dc.paths.length + ' 项') : ('移动：' + (item.name || '文件'));
     document.body.appendChild(ghost);
     dc.ghost = ghost;
     updateDragPosition(x, y);
-    toast('拖到文件夹上松手即可移动', 'ok');
+    toast(fromTray ? '拖到文件夹或顶部路径上松手即可移动' : '拖到文件夹、顶部路径或拖拽小窗上松手', 'ok');
   };
   const cancelPendingLongPress = () => {
     if (dc.timer) { clearTimeout(dc.timer); dc.timer = null; }
@@ -3603,7 +3750,7 @@ function bindEvents() {
   listEl.addEventListener('touchend', endTouchDrag, { passive: false });
   listEl.addEventListener('touchcancel', endTouchDrag, { passive: false });
 
-  // 电脑端：原生文件拖拽
+  // 电脑端：原生文件拖拽（列表 -> 文件夹 / 小窗 / 顶部路径）
   listEl.addEventListener('dragstart', (e) => {
     if (!canDragToFolder() || dc.active) return;
     const row = e.target && e.target.closest ? e.target.closest('.row') : null;
@@ -3613,37 +3760,130 @@ function bindEvents() {
     const useSel = state.selected.has(item._path) && state.selected.size > 1;
     dc.paths = useSel ? [...state.selected] : [item._path];
     dc.active = true; dc.row = row; dc.item = item;
+    dc.fromTray = false; dc.trayEl = null; dc.target = ''; dc.targetKind = ''; dc.targetEl = null;
     row.classList.add('drag-source');
+    state.trayDragOpen = true; renderTray();
     if (e.dataTransfer) {
       e.dataTransfer.effectAllowed = 'move';
       try { e.dataTransfer.setData('text/plain', dc.paths.join('\n')); } catch (err) {}
     }
   });
-  listEl.addEventListener('dragover', (e) => {
-    if (!canDragToFolder() || !dc.active) return;
-    const hit = targetFolderAt(e.clientX, e.clientY);
+  const onDragOver = (e) => {
+    if (!dc.active) return;
+    const hit = dropTargetAt(e.clientX, e.clientY);
     if (!hit) return;
     e.preventDefault();
     if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-    if (dc.hoverRow && dc.hoverRow !== hit.row) dc.hoverRow.classList.remove('dragover-folder');
-    dc.hoverRow = hit.row; dc.target = hit.path;
-    hit.row.classList.add('dragover-folder');
-  });
-  listEl.addEventListener('drop', (e) => {
+    applyDragHit(hit);
+  };
+  const onDrop = (e) => {
     if (!dc.active) return;
     e.preventDefault();
     e.stopPropagation();
+    applyDragHit(dropTargetAt(e.clientX, e.clientY));
     finishDrag(true);
-  });
-  listEl.addEventListener('dragend', () => {
-    if (!dc.active) return;
-    dc.active = false;
-    if (dc.timer) { clearTimeout(dc.timer); dc.timer = null; }
-    clearDragHover();
-    if (dc.ghost) { dc.ghost.remove(); dc.ghost = null; }
-    stopAutoScroll();
-    dc.paths = []; dc.item = null; dc.row = null; dc.target = '';
-  });
+  };
+  listEl.addEventListener('dragover', onDragOver);
+  listEl.addEventListener('drop', onDrop);
+  if (crumbsEl) { crumbsEl.addEventListener('dragover', onDragOver); crumbsEl.addEventListener('drop', onDrop); }
+  if (trayEl) { trayEl.addEventListener('dragover', onDragOver); trayEl.addEventListener('drop', onDrop); }
+  listEl.addEventListener('dragend', () => { if (dc.active) finishDrag(false); });
+
+  // ---------- 拖拽小窗的窗口拖动 / 折叠 / 清空 ----------
+  const trayHead = $('dragTrayHead');
+  let trayMove = null;
+  if (trayHead && trayEl) {
+    trayHead.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('button')) return;
+      const rect = trayEl.getBoundingClientRect();
+      trayMove = { dx: e.clientX - rect.left, dy: e.clientY - rect.top, pid: e.pointerId };
+      trayEl.style.left = rect.left + 'px';
+      trayEl.style.top = rect.top + 'px';
+      trayEl.style.right = 'auto';
+      trayEl.style.bottom = 'auto';
+      try { trayHead.setPointerCapture(e.pointerId); } catch (err) {}
+      e.preventDefault();
+    });
+    trayHead.addEventListener('pointermove', (e) => {
+      if (!trayMove || e.pointerId !== trayMove.pid) return;
+      const w = trayEl.offsetWidth, h = trayEl.offsetHeight;
+      const x = Math.max(4, Math.min(window.innerWidth - w - 4, e.clientX - trayMove.dx));
+      const y = Math.max(4, Math.min(window.innerHeight - h - 4, e.clientY - trayMove.dy));
+      trayEl.style.left = x + 'px';
+      trayEl.style.top = y + 'px';
+    });
+    const endTrayMove = (e) => { if (trayMove && e.pointerId === trayMove.pid) trayMove = null; };
+    trayHead.addEventListener('pointerup', endTrayMove);
+    trayHead.addEventListener('pointercancel', endTrayMove);
+    const foldBtn = $('dragTrayFold');
+    if (foldBtn) foldBtn.onclick = () => { state.trayCollapsed = !state.trayCollapsed; renderTray(); };
+    const closeBtn = $('dragTrayClose');
+    if (closeBtn) closeBtn.onclick = () => {
+      state.tray = []; state.traySelected.clear(); state.trayDragOpen = false; renderTray();
+    };
+  }
+
+  // ---------- 从拖拽小窗里拖出文件 ----------
+  const trayBody = $('dragTrayBody');
+  let trayPending = null, trayStartX = 0, trayStartY = 0;
+  if (trayBody) {
+    trayBody.addEventListener('touchstart', (e) => {
+      dc.lastTouch = Date.now();
+      if (dc.active || e.touches.length !== 1) return;
+      const t = e.touches[0];
+      const el = t.target;
+      if (!el || !el.closest || el.closest('button,input,.tray-chk')) return;
+      const itemEl = el.closest('.tray-item');
+      if (!itemEl) return;
+      const item = state.tray.find((x) => x.path === itemEl.getAttribute('data-tray-path'));
+      if (!item) return;
+      trayPending = { item, el: itemEl };
+      trayStartX = t.clientX; trayStartY = t.clientY;
+    }, { passive: true });
+    trayBody.addEventListener('touchmove', (e) => {
+      dc.lastTouch = Date.now();
+      if (dc.active) {
+        if (e.cancelable) e.preventDefault();
+        const t = e.touches[0];
+        if (t) updateDragPosition(t.clientX, t.clientY);
+        return;
+      }
+      if (!trayPending || e.touches.length !== 1) return;
+      const t = e.touches[0];
+      if (Math.hypot(t.clientX - trayStartX, t.clientY - trayStartY) > 8) {
+        const p = trayPending; trayPending = null;
+        if (e.cancelable) e.preventDefault();
+        startDrag(p.item, null, t.clientX, t.clientY, 'tray', p.el);
+        updateDragPosition(t.clientX, t.clientY);
+      }
+    }, { passive: false });
+    const trayTouchEnd = (e) => {
+      trayPending = null;
+      if (dc.active && dc.fromTray) {
+        if (e.cancelable) e.preventDefault();
+        finishDrag(e.type === 'touchend');
+      }
+    };
+    trayBody.addEventListener('touchend', trayTouchEnd, { passive: false });
+    trayBody.addEventListener('touchcancel', trayTouchEnd, { passive: false });
+    trayBody.addEventListener('dragstart', (e) => {
+      if (dc.active) { e.preventDefault(); return; }
+      const itemEl = e.target && e.target.closest ? e.target.closest('.tray-item') : null;
+      if (!itemEl || (e.target.closest && e.target.closest('button,input'))) { e.preventDefault(); return; }
+      const item = state.tray.find((x) => x.path === itemEl.getAttribute('data-tray-path'));
+      if (!item) { e.preventDefault(); return; }
+      const useSel = state.traySelected.has(item.path) && state.traySelected.size > 1;
+      dc.paths = useSel ? [...state.traySelected] : [item.path];
+      dc.active = true; dc.fromTray = true; dc.item = item; dc.row = null; dc.trayEl = itemEl;
+      dc.target = ''; dc.targetKind = ''; dc.targetEl = null;
+      itemEl.classList.add('drag-source');
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'move';
+        try { e.dataTransfer.setData('text/plain', dc.paths.join('\n')); } catch (err) {}
+      }
+    });
+    trayBody.addEventListener('dragend', () => { if (dc.active) finishDrag(false); });
+  }
 
   listEl.addEventListener('click', (e) => {
     const row = e.target.closest('.row');
@@ -3690,6 +3930,13 @@ function bindEvents() {
       if (paths.includes(item._path)) { toast('不能移动到它自己里面', 'err'); return; }
       if (paths.some((p) => item._path.startsWith(p + '/'))) { toast('不能移动到它自己的子文件夹', 'err'); return; }
       movePathsToFolder(paths, item._path);
+      return;
+    }
+    if (item.is_dir && state.traySelected.size > 0) {
+      const paths = [...state.traySelected];
+      if (paths.includes(item._path)) { toast('不能移动到它自己里面', 'err'); return; }
+      if (paths.some((p) => item._path.startsWith(p + '/'))) { toast('不能移动到它自己的子文件夹', 'err'); return; }
+      movePathsToFolder(paths, item._path, true);
       return;
     }
     toggleSelect(item._path, !state.selected.has(item._path));

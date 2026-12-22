@@ -200,6 +200,17 @@
   <button class="preview-nav next" id="previewNext"><svg><use href="#i-right"/></svg></button>
 </div>
 
+<div class="drag-tray" id="dragTray" hidden>
+  <div class="drag-tray-head" id="dragTrayHead">
+    <span class="drag-tray-title">拖拽小窗</span>
+    <span class="drag-tray-count" id="dragTrayCount"></span>
+    <button class="tray-btn" id="dragTrayFold" title="收起 / 展开">–</button>
+    <button class="tray-btn" id="dragTrayClose" title="清空并关闭">×</button>
+  </div>
+  <div class="drag-tray-body" id="dragTrayBody"></div>
+  <div class="drag-tray-hint">拖到文件夹或顶部路径上松手即可移动；也可点选小窗里的文件再点目标文件夹</div>
+</div>
+
 <div class="toasts" id="toasts"></div>
 
 <div class="drop" id="drop" hidden><div class="drop-inner"><svg><use href="#i-upload"/></svg><span>松手，上传到当前文件夹</span></div></div>
