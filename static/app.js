@@ -41,6 +41,7 @@ const state = {
   favLoaded: false,
   newTheme: null,
   newDensity: null,
+  dragMode: false,
 };
 const THEME_PACKS = {
   default: { name: '晴空蓝', color: '#2563eb' },
@@ -369,7 +370,7 @@ function render() {
   renderNav();
   renderCrumbs();
   const fileView = ['all', 'image', 'video', 'doc'].includes(state.view);
-  const showChk = state.view === 'trash' || (fileView && state.deleteMode);
+  const showChk = state.view === 'trash' || (fileView && (state.deleteMode || (state.dragMode && state.view === 'all')));
   $('content').classList.toggle('hide-chk', !showChk);
   const isSys = state.view === 'system';
   const isTasks = state.view === 'offline';
@@ -552,7 +553,8 @@ function renderList() {
       ? '<button class="icon-btn" data-act="restore" title="还原"><svg><use href="#i-restore"/></svg></button>'
       : '<button class="icon-btn" data-act="more" title="更多"><svg><use href="#i-more"/></svg></button>';
     return (
-      '<div class="row' + (sel ? ' selected' : '') + '" data-path="' + escapeHtml(item._path) + '" data-dir="' + (item.is_dir ? '1' : '0') + '">' +
+      '<div class="row' + (sel ? ' selected' : '') + '" data-path="' + escapeHtml(item._path) + '" data-dir="' + (item.is_dir ? '1' : '0') + '"' +
+        (state.view === 'all' && !state.search && !(state.me && state.me.readonly) ? ' draggable="true"' : '') + '>' +
         '<label class="chk"><input type="checkbox"' + (sel ? ' checked' : '') + '></label>' +
         '<div class="name-cell">' +
           (state.viewMode === 'grid' ? thumbIconHtml(item) : typeIconHtml(item)) +
@@ -2404,6 +2406,13 @@ function renderToolbar() {
   if (state.view === 'favorites') $('countText').textContent = '收藏 · ' + n + ' 项';
   if (state.view === 'recent') $('countText').textContent = '最近访问 · ' + n + ' 项';
   $('btnUploadFolder').hidden = state.view !== 'all' || !!state.search || state.deleteMode || !!(state.me && state.me.readonly);
+  const dragBtn = $('btnDragMode');
+  if (dragBtn) {
+    dragBtn.hidden = state.view !== 'all' || !!state.search || !!(state.me && state.me.readonly);
+    dragBtn.classList.toggle('active-mode', !!state.dragMode);
+    const dl = dragBtn.querySelector('span');
+    if (dl) dl.textContent = state.dragMode ? '退出拖拽整理' : '拖拽整理';
+  }
   $('btnClearTrash').hidden = state.view !== 'trash';
   const fileView = ['all', 'image', 'video', 'doc'].includes(state.view);
   const canBatch = fileView && state.entries.length > 0 && !(state.me && state.me.readonly);
@@ -2764,6 +2773,20 @@ async function actionDeleteSelected() {
   } catch (e) { toast(e.message, 'err'); }
 }
 
+async function movePathsToFolder(paths, dest) {
+  if (!paths || !paths.length || !dest) return;
+  try {
+    const j = await api(API + '/transfer', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paths, dest, mode: 'move' }),
+    });
+    toast(j.count ? ('已移动 ' + j.count + ' 项到「' + dest + '」') : '文件已经在目标文件夹里', 'ok');
+    state.selected.clear();
+    state.deleteMode = false;
+    state.dirSizes = {};
+    await load();
+  } catch (e) { toast(e.message, 'err'); }
+}
 async function actionTransferSelected(mode) {
   const paths = [...state.selected];
   if (!paths.length) return toast('先勾选要' + (mode === 'move' ? '移动' : '复制') + '的文件或文件夹', 'err');
@@ -3364,6 +3387,12 @@ function bindEvents() {
     render();
   };
   $('btnDeleteSel').onclick = actionDeleteSelected;
+  $('btnDragMode').onclick = () => {
+    state.dragMode = !state.dragMode;
+    if (!state.dragMode) state.selected.clear();
+    render();
+    toast(state.dragMode ? '拖拽整理已开启：点选文件再点文件夹，或直接按住文件拖到文件夹' : '已退出拖拽整理', 'ok');
+  };
   $('btnMoveSel').onclick = () => actionTransferSelected('move');
   $('btnCopySel').onclick = () => actionTransferSelected('copy');
   $('btnDeleteAll').onclick = actionDeleteAllShown;
@@ -3435,9 +3464,195 @@ function bindEvents() {
 
   // 文件列表交互
   const listEl = $('fileList');
+  // ---------- 长按文件拖到文件夹（手机长按；电脑原生拖拽） ----------
+  const canDragToFolder = () => state.view === 'all' && !state.search && !(state.me && state.me.readonly);
+  const dc = {
+    timer: null, active: false, item: null, row: null, paths: [],
+    startX: 0, startY: 0, x: 0, y: 0, target: '', ghost: null,
+    auto: null, hoverRow: null, suppressClickUntil: 0, lastTouch: 0,
+    pendingItem: null, pendingRow: null,
+  };
+  const clearDragHover = () => {
+    if (dc.hoverRow) dc.hoverRow.classList.remove('dragover-folder');
+    if (dc.row) dc.row.classList.remove('drag-source');
+    dc.hoverRow = null;
+  };
+  const stopAutoScroll = () => {
+    if (dc.auto) { clearInterval(dc.auto); dc.auto = null; }
+  };
+  const targetFolderAt = (x, y) => {
+    const el = document.elementFromPoint(x, y);
+    const row = el && el.closest ? el.closest('.row[data-dir="1"]') : null;
+    if (!row || !listEl.contains(row)) return null;
+    const path = row.getAttribute('data-path') || '';
+    if (!path) return null;
+    for (const p of dc.paths) {
+      if (path === p) return null;
+      const src = state.entries.find((e) => e._path === p);
+      if (src && src.is_dir && path.startsWith(p + '/')) return null;
+    }
+    return { path, row };
+  };
+  const updateDragPosition = (x, y) => {
+    dc.x = x; dc.y = y;
+    if (dc.ghost) {
+      dc.ghost.style.left = x + 'px';
+      dc.ghost.style.top = y + 'px';
+    }
+    const hit = targetFolderAt(x, y);
+    if (dc.hoverRow && (!hit || hit.row !== dc.hoverRow)) dc.hoverRow.classList.remove('dragover-folder');
+    dc.hoverRow = hit ? hit.row : null;
+    dc.target = hit ? hit.path : '';
+    if (hit) hit.row.classList.add('dragover-folder');
+    const rect = listEl.getBoundingClientRect();
+    if (!dc.auto) {
+      dc.auto = setInterval(() => {
+        if (!dc.active) { stopAutoScroll(); return; }
+        if (dc.y < rect.top + 64) listEl.scrollTop -= 14;
+        else if (dc.y > rect.bottom - 64) listEl.scrollTop += 14;
+      }, 60);
+    }
+  };
+  const finishDrag = (drop) => {
+    if (!dc.active) return;
+    const target = dc.target;
+    const paths = dc.paths.slice();
+    const hover = dc.hoverRow;
+    dc.active = false;
+    if (dc.timer) { clearTimeout(dc.timer); dc.timer = null; }
+    stopAutoScroll();
+    if (hover) hover.classList.remove('dragover-folder');
+    if (dc.row) dc.row.classList.remove('drag-source');
+    if (dc.ghost) { dc.ghost.remove(); dc.ghost = null; }
+    dc.paths = []; dc.item = null; dc.row = null; dc.target = ''; dc.hoverRow = null;
+    if (drop && target && paths.length) {
+      dc.suppressClickUntil = Date.now() + 900;
+      movePathsToFolder(paths, target);
+    }
+  };
+  const startDrag = (item, row, x, y) => {
+    const useSel = state.selected.has(item._path) && state.selected.size > 1;
+    dc.paths = useSel ? [...state.selected] : [item._path];
+    dc.item = item; dc.row = row; dc.active = true; dc.target = ''; dc.hoverRow = null;
+    dc.x = x; dc.y = y;
+    if (dc.row) dc.row.classList.add('drag-source');
+    try { if (navigator.vibrate) navigator.vibrate(20); } catch (e) {}
+    const ghost = document.createElement('div');
+    ghost.className = 'drag-ghost';
+    ghost.textContent = dc.paths.length > 1 ? ('移动 ' + dc.paths.length + ' 项') : ('移动：' + item.name);
+    document.body.appendChild(ghost);
+    dc.ghost = ghost;
+    updateDragPosition(x, y);
+    toast('拖到文件夹上松手即可移动', 'ok');
+  };
+  const cancelPendingLongPress = () => {
+    if (dc.timer) { clearTimeout(dc.timer); dc.timer = null; }
+  };
+  listEl.addEventListener('touchstart', (e) => {
+    dc.lastTouch = Date.now();
+    if (!canDragToFolder() || dc.active || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const el = t.target;
+    const row = el && el.closest ? el.closest('.row') : null;
+    if (!row || !listEl.contains(row)) return;
+    if (el.closest('.chk,button,a,input,select,.ops-cell')) return;
+    const item = state.entries.find((x) => x._path === row.getAttribute('data-path'));
+    if (!item) return;
+    cancelPendingLongPress();
+    dc.startX = t.clientX; dc.startY = t.clientY;
+    dc.pendingItem = item; dc.pendingRow = row;
+    if (state.dragMode) return;
+    dc.timer = setTimeout(() => {
+      dc.timer = null;
+      if (!dc.active) startDrag(item, row, dc.startX, dc.startY);
+    }, 480);
+  }, { passive: true });
+  listEl.addEventListener('touchmove', (e) => {
+    dc.lastTouch = Date.now();
+    if (dc.active) {
+      if (e.cancelable) e.preventDefault();
+      const t = e.touches[0];
+      if (t) updateDragPosition(t.clientX, t.clientY);
+      return;
+    }
+    if (e.touches.length !== 1) return;
+    const t = e.touches[0];
+    if (state.dragMode && dc.pendingItem) {
+      if (Math.hypot(t.clientX - dc.startX, t.clientY - dc.startY) > 8) {
+        const it = dc.pendingItem, rw = dc.pendingRow;
+        dc.pendingItem = null; dc.pendingRow = null;
+        if (e.cancelable) e.preventDefault();
+        startDrag(it, rw, t.clientX, t.clientY);
+        updateDragPosition(t.clientX, t.clientY);
+      }
+      return;
+    }
+    if (!dc.timer || e.touches.length !== 1) return;
+    if (Math.hypot(t.clientX - dc.startX, t.clientY - dc.startY) > 12) {
+      cancelPendingLongPress();
+      dc.pendingItem = null; dc.pendingRow = null;
+    }
+  }, { passive: false });
+  const endTouchDrag = (e) => {
+    dc.lastTouch = Date.now();
+    dc.pendingItem = null; dc.pendingRow = null;
+    if (!dc.active) { cancelPendingLongPress(); return; }
+    if (e.cancelable) e.preventDefault();
+    finishDrag(e.type === 'touchend');
+  };
+  listEl.addEventListener('touchend', endTouchDrag, { passive: false });
+  listEl.addEventListener('touchcancel', endTouchDrag, { passive: false });
+
+  // 电脑端：原生文件拖拽
+  listEl.addEventListener('dragstart', (e) => {
+    if (!canDragToFolder() || dc.active) return;
+    const row = e.target && e.target.closest ? e.target.closest('.row') : null;
+    if (!row || (e.target.closest && e.target.closest('.chk,button,a,input,select,.ops-cell'))) { e.preventDefault(); return; }
+    const item = state.entries.find((x) => x._path === row.getAttribute('data-path'));
+    if (!item) { e.preventDefault(); return; }
+    const useSel = state.selected.has(item._path) && state.selected.size > 1;
+    dc.paths = useSel ? [...state.selected] : [item._path];
+    dc.active = true; dc.row = row; dc.item = item;
+    row.classList.add('drag-source');
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = 'move';
+      try { e.dataTransfer.setData('text/plain', dc.paths.join('\n')); } catch (err) {}
+    }
+  });
+  listEl.addEventListener('dragover', (e) => {
+    if (!canDragToFolder() || !dc.active) return;
+    const hit = targetFolderAt(e.clientX, e.clientY);
+    if (!hit) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+    if (dc.hoverRow && dc.hoverRow !== hit.row) dc.hoverRow.classList.remove('dragover-folder');
+    dc.hoverRow = hit.row; dc.target = hit.path;
+    hit.row.classList.add('dragover-folder');
+  });
+  listEl.addEventListener('drop', (e) => {
+    if (!dc.active) return;
+    e.preventDefault();
+    e.stopPropagation();
+    finishDrag(true);
+  });
+  listEl.addEventListener('dragend', () => {
+    if (!dc.active) return;
+    dc.active = false;
+    if (dc.timer) { clearTimeout(dc.timer); dc.timer = null; }
+    clearDragHover();
+    if (dc.ghost) { dc.ghost.remove(); dc.ghost = null; }
+    stopAutoScroll();
+    dc.paths = []; dc.item = null; dc.row = null; dc.target = '';
+  });
+
   listEl.addEventListener('click', (e) => {
     const row = e.target.closest('.row');
     if (!row) return;
+    if (Date.now() < dc.suppressClickUntil) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (state.view === 'shares') {
       const share = state.entries.find((x) => x.token === row.getAttribute('data-token'));
       if (!share) return;
@@ -3470,6 +3685,13 @@ function bindEvents() {
       actionRestore(item);
       return;
     }
+    if (state.dragMode && state.view === 'all' && item.is_dir && state.selected.size > 0) {
+      const paths = [...state.selected];
+      if (paths.includes(item._path)) { toast('不能移动到它自己里面', 'err'); return; }
+      if (paths.some((p) => item._path.startsWith(p + '/'))) { toast('不能移动到它自己的子文件夹', 'err'); return; }
+      movePathsToFolder(paths, item._path);
+      return;
+    }
     toggleSelect(item._path, !state.selected.has(item._path));
     syncRowSelection(); renderStatus(); renderToolbar();
   });
@@ -3488,6 +3710,7 @@ function bindEvents() {
     const row = e.target.closest('.row');
     if (!row) return;
     e.preventDefault();
+    if (canDragToFolder() && dc.lastTouch && Date.now() - dc.lastTouch < 2500) return;
     const item = state.entries.find((x) => x._path === row.getAttribute('data-path'));
     if (item) openCtx(item, e.clientX, e.clientY);
   });
