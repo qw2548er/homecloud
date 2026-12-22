@@ -788,3 +788,9 @@ html[data-theme="dark"] .drag-tray-hint{border-color:var(--line)}
 .tray-tools{align-items:center}
 .tray-release{margin-left:auto;color:#fff!important;background:var(--hc-accent);border-radius:999px;padding:3px 12px!important;font-weight:600}
 html[data-theme="dark"] .tray-release{color:#fff!important}
+
+/* 小窗层级低于弹窗/预览/菜单，避免挡住对话框；工具条固定可见 */
+.drag-tray{z-index:115}
+.drag-tray-handle{z-index:114}
+.tray-tools{position:sticky;top:0;z-index:1;background:#fff;padding:4px 2px 6px}
+html[data-theme="dark"] .tray-tools{background:#1e2532}

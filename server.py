@@ -63,7 +63,7 @@ TEXT_EXT = {"txt", "md", "markdown", "json", "js", "ts", "jsx", "tsx", "css", "h
 APPEARANCE_THEMES = {"default", "ocean", "sakura", "nord", "dark", "amber"}
 APPEARANCE_DENSITIES = {"normal", "compact"}
 CHUNK = 1 << 20
-VERSION = "4.3.0"
+VERSION = "4.3.1"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")

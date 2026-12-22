@@ -47,6 +47,7 @@ const state = {
   trayCollapsed: false,
   trayDragOpen: false,
   trayOpen: false,
+  trayGuardUntil: 0,
 };
 const THEME_PACKS = {
   default: { name: '晴空蓝', color: '#2563eb' },
@@ -2051,6 +2052,16 @@ function renderTray() {
       renderTray();
     };
   });
+  body.querySelectorAll('.tray-item').forEach((row) => {
+    row.addEventListener('click', (ev) => {
+      if (ev.target.closest('button,input')) return;
+      if (Date.now() < (state.trayGuardUntil || 0)) return;
+      const p = row.getAttribute('data-tray-path');
+      if (!p) return;
+      if (state.traySelected.has(p)) state.traySelected.delete(p); else state.traySelected.add(p);
+      renderTray();
+    });
+  });
   const all = $('traySelAll'), none = $('traySelNone'), release = $('trayRelease');
   if (all) all.onclick = () => { state.traySelected = new Set(state.tray.map((x) => x.path)); renderTray(); };
   if (none) none.onclick = () => { state.traySelected.clear(); renderTray(); };
@@ -2906,17 +2917,18 @@ async function actionDeleteSelected() {
 }
 
 async function movePathsToFolder(paths, dest, fromTray) {
-  if (!paths || !paths.length || !dest) return;
+  if (!paths || !paths.length || dest === undefined || dest === null) return;
   try {
     const j = await api(API + '/transfer', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ paths, dest, mode: 'move' }),
     });
-    toast(j.count ? ('已移动 ' + j.count + ' 项到「' + dest + '」') : '文件已经在目标文件夹里', 'ok');
+    toast(j.count ? ('已移动 ' + j.count + ' 项到「' + (dest || '根目录') + '」') : '文件已经在目标文件夹里', 'ok');
     state.selected.clear();
     state.deleteMode = false;
     state.dirSizes = {};
-    if (fromTray) {
+    const hadTray = state.tray.some((x) => paths.includes(x.path));
+    if (hadTray || fromTray) {
       state.tray = state.tray.filter((x) => !paths.includes(x.path));
       paths.forEach((p) => state.traySelected.delete(p));
       renderTray();
@@ -3678,6 +3690,8 @@ function bindEvents() {
     const target = dc.target, targetKind = dc.targetKind;
     const paths = dc.paths.slice(), fromTray = dc.fromTray;
     dc.active = false;
+    dc.suppressClickUntil = Date.now() + 700;
+    state.trayGuardUntil = Date.now() + 700;
     if (dc.timer) { clearTimeout(dc.timer); dc.timer = null; }
     stopAutoScroll();
     if (dc.targetEl) dc.targetEl.classList.remove('dragover-folder', 'drag-crumb-over', 'tray-drop');
@@ -3693,7 +3707,7 @@ function bindEvents() {
         dc.suppressClickUntil = Date.now() + 900;
         if (fromTray) toast('已经在拖拽小窗里啦', 'ok');
         else trayStageFromPaths(paths);
-      } else if (target && targetKind !== 'tray') {
+      } else if (targetKind === 'folder' || targetKind === 'crumb') {
         dc.suppressClickUntil = Date.now() + 900;
         movePathsToFolder(paths, target, fromTray);
       }
@@ -3985,7 +3999,7 @@ function bindEvents() {
     const row = e.target.closest('.row');
     if (!row) return;
     e.preventDefault();
-    if (dc.active || (canDragToFolder() && dc.lastTouch && Date.now() - dc.lastTouch < 2500)) return;
+    if (dc.active) return;
     const item = state.entries.find((x) => x._path === row.getAttribute('data-path'));
     if (item) openCtx(item, e.clientX, e.clientY);
   });
