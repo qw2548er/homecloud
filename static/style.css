@@ -794,3 +794,29 @@ html[data-theme="dark"] .tray-release{color:#fff!important}
 .drag-tray-handle{z-index:114}
 .tray-tools{position:sticky;top:0;z-index:1;background:#fff;padding:4px 2px 6px}
 html[data-theme="dark"] .tray-tools{background:#1e2532}
+
+/* 列表模式：图片显示真实缩略图 */
+.file-list:not(.grid) .type-icon.image{overflow:hidden;padding:0}
+.file-list:not(.grid) .type-icon.image img{width:100%;height:100%;object-fit:cover;border-radius:9px}
+
+/* 网格卡片：文件名单固定框（中英文都不越界，最多两行省略） */
+.file-list.grid .row{min-width:0;overflow:hidden}
+.file-list.grid .name-cell{min-width:0;width:100%}
+.file-list.grid .name-main{width:100%;min-width:0;overflow:hidden}
+.file-list.grid .name-text{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;
+  white-space:normal;word-break:break-word;overflow-wrap:anywhere;overflow:hidden;
+  height:2.75em;line-height:1.375;max-width:100%}
+.file-list.grid .name-sub{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* 横屏/竖屏预览：完整放进可视区域，不裁切 */
+.preview-body{display:flex;align-items:center;justify-content:center;padding:0 64px 16px;overflow:hidden}
+.preview-body img,.preview-body video{max-width:100%;max-height:calc(100vh - 80px);max-height:calc(100dvh - 80px);
+  width:auto;height:auto;object-fit:contain;flex:none;min-height:0}
+
+/* 设置卡片：长文本在卡片内换行，不撑出卡片 */
+.sys-grid>*{min-width:0}
+.sys-card{min-width:0}
+.sys-kv{min-width:0}
+.sys-kv>span{flex:0 0 auto}
+.sys-kv>span+span{flex:1 1 0;min-width:0;white-space:normal;word-break:break-word;overflow-wrap:anywhere}
+.sys-kv>b{flex:1 1 0;min-width:0;white-space:normal;word-break:break-word;overflow-wrap:anywhere}

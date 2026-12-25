@@ -563,7 +563,7 @@ function renderList() {
         (state.dragMode && ['all', 'image', 'video', 'doc', 'favorites', 'recent'].includes(state.view) && !(state.me && state.me.readonly) ? ' draggable="true"' : '') + '>' +
         '<label class="chk"><input type="checkbox"' + (sel ? ' checked' : '') + '></label>' +
         '<div class="name-cell">' +
-          (state.viewMode === 'grid' ? thumbIconHtml(item) : typeIconHtml(item)) +
+          ((state.viewMode === 'grid' || item.kind === 'image') ? thumbIconHtml(item) : typeIconHtml(item)) +
           '<div class="name-main"><span class="name-text">' + escapeHtml(item.name) + '</span>' + subLine(item) + '</div>' +
         '</div>' +
         '<span class="size-cell"' + (item.is_dir && state.view !== 'trash' ? ' data-dir-size="' + escapeHtml(item._path) + '"' : '') + '>' +
