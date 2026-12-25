@@ -3246,9 +3246,11 @@ function touchRecent(item) {
 const textExt = new Set(['txt', 'md', 'json', 'js', 'ts', 'css', 'html', 'xml', 'yml', 'yaml', 'log', 'csv', 'ini', 'cfg', 'conf', 'py', 'sh', 'bat', 'c', 'cpp', 'h', 'java', 'go', 'rs', 'sql', 'toml']);
 let previewList = [];
 let previewIndex = -1;
+let previewAnim = 0;
 function preview(item) {
   previewList = sortedEntries().filter((e) => !e.is_dir);
   previewIndex = previewList.findIndex((e) => e._path === item._path);
+  previewAnim = 0;
   renderPreview();
   $('preview').hidden = false;
   touchRecent(item);
@@ -3256,19 +3258,87 @@ function preview(item) {
 function renderPreview() {
   const item = previewList[previewIndex];
   if (!item) return;
+  const anim = previewAnim;
+  previewAnim = 0;
   $('previewName').textContent = item.name;
   $('previewDownload').href = downloadUrl(item._path);
-  $('previewPrev').hidden = previewList.length < 2;
-  $('previewNext').hidden = previewList.length < 2;
   const body = $('previewBody');
   body.innerHTML = '';
   const kind = item.kind;
   const ext = (item.ext || '').toLowerCase();
+  if (kind !== 'image') {
+    $('previewPrev').hidden = previewList.length < 2;
+    $('previewNext').hidden = previewList.length < 2;
+  }
   if (kind === 'image') {
-    const img = document.createElement('img');
-    img.src = inlineUrl(item._path);
-    body.appendChild(img);
+    const imgIdxs = [];
+    previewList.forEach((e, i) => { if (e.kind === 'image') imgIdxs.push(i); });
+    const pos = imgIdxs.indexOf(previewIndex);
+    const hasMoreImgs = imgIdxs.length > 1 && pos >= 0;
+    $('previewPrev').hidden = !hasMoreImgs;
+    $('previewNext').hidden = !hasMoreImgs;
+    const prevItem = hasMoreImgs ? previewList[imgIdxs[(pos - 1 + imgIdxs.length) % imgIdxs.length]] : null;
+    const nextItem = hasMoreImgs ? previewList[imgIdxs[(pos + 1) % imgIdxs.length]] : null;
+    const stage = document.createElement('div');
+    stage.className = 'pv-gallery' + (anim > 0 ? ' pv-next' : (anim < 0 ? ' pv-prev' : ''));
+    const makeSlide = (it, cls) => {
+      if (!it) return null;
+      const el = document.createElement('div');
+      el.className = 'pv-slide ' + cls;
+      const im = document.createElement('img');
+      im.src = inlineUrl(it._path);
+      im.alt = it.name || '';
+      im.draggable = false;
+      el.appendChild(im);
+      return el;
+    };
+    const prevEl = makeSlide(prevItem, 'pv-back pv-prev-slide');
+    const nextEl = makeSlide(nextItem, 'pv-back pv-next-slide');
+    const mainEl = makeSlide(item, 'pv-main');
+    if (prevEl) {
+      prevEl.title = '上一张：' + prevItem.name;
+      prevEl.onclick = (ev) => { ev.stopPropagation(); previewStep(-1); };
+      stage.appendChild(prevEl);
+    }
+    stage.appendChild(mainEl);
+    if (nextEl) {
+      nextEl.title = '下一张：' + nextItem.name;
+      nextEl.onclick = (ev) => { ev.stopPropagation(); previewStep(1); };
+      stage.appendChild(nextEl);
+    }
+    body.appendChild(stage);
+    let swipe = null, wheelLock = 0;
+    stage.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1) { swipe = null; return; }
+      swipe = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+    }, { passive: true });
+    stage.addEventListener('touchmove', (e) => {
+      if (!swipe || e.touches.length !== 1) return;
+      const dx = e.touches[0].clientX - swipe.x, dy = e.touches[0].clientY - swipe.y;
+      if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) && e.cancelable) e.preventDefault();
+    }, { passive: false });
+    stage.addEventListener('touchend', (e) => {
+      if (!swipe) return;
+      const t = e.changedTouches && e.changedTouches[0];
+      if (t) {
+        const dx = t.clientX - swipe.x, dy = t.clientY - swipe.y;
+        if (Math.abs(dx) > 44 && Math.abs(dx) > Math.abs(dy)) previewStep(dx < 0 ? 1 : -1);
+      }
+      swipe = null;
+    });
+    stage.addEventListener('touchcancel', () => { swipe = null; });
+    stage.addEventListener('wheel', (e) => {
+      const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (Math.abs(d) < 8) return;
+      e.preventDefault();
+      const now = Date.now();
+      if (now < wheelLock) return;
+      wheelLock = now + 320;
+      previewStep(d > 0 ? 1 : -1);
+    }, { passive: false });
   } else if (kind === 'video') {
+    $('previewPrev').hidden = previewList.length < 2;
+    $('previewNext').hidden = previewList.length < 2;
     const v = document.createElement('video');
     v.src = inlineUrl(item._path);
     v.controls = true; v.autoplay = true;
@@ -3304,6 +3374,8 @@ function renderPreview() {
     tip.innerHTML = '浏览器里直接预览；如果显示空白，请 <a href="' + downloadUrl(item._path) + '">下载 PDF</a> 查看。';
     body.appendChild(tip);
   } else {
+    $('previewPrev').hidden = previewList.length < 2;
+    $('previewNext').hidden = previewList.length < 2;
     const div = document.createElement('div');
     div.className = 'nosupport';
     div.innerHTML = typeIconHtml(item) + '<span>' + escapeHtml(item.name) + ' · ' + fmtSize(item.size) + '</span>' +
@@ -3312,8 +3384,21 @@ function renderPreview() {
   }
 }
 function previewStep(d) {
+  const cur = previewList[previewIndex];
+  if (cur && cur.kind === 'image') {
+    const imgIdxs = [];
+    previewList.forEach((e, i) => { if (e.kind === 'image') imgIdxs.push(i); });
+    if (imgIdxs.length < 2) return;
+    const pos = imgIdxs.indexOf(previewIndex);
+    if (pos < 0) return;
+    previewIndex = imgIdxs[(pos + d + imgIdxs.length) % imgIdxs.length];
+    previewAnim = d;
+    renderPreview();
+    return;
+  }
   if (previewList.length < 2) return;
   previewIndex = (previewIndex + d + previewList.length) % previewList.length;
+  previewAnim = d;
   renderPreview();
 }
 function closePreview() { $('preview').hidden = true; $('previewBody').innerHTML = ''; }
