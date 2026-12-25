@@ -860,4 +860,7 @@ html[data-theme="dark"] .tray-tools{background:#1e2532}
 .pv-info-row>span{color:#93a4c0;flex:none;min-width:52px}
 .pv-info-row>b{font-weight:500;flex:1;min-width:0;word-break:break-all;overflow-wrap:anywhere}
 .pv-info-path{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;color:#b8c8e2}
+.pv-info-copy{margin-top:8px;width:100%;height:28px;border-radius:8px;border:1px solid rgba(255,255,255,.18);
+  background:rgba(255,255,255,.08);color:#dfe7f5;font-size:11.5px;cursor:pointer}
+.pv-info-copy:hover{background:rgba(255,255,255,.16)}
 @media (max-width:700px){.pv-thumb{width:38px;height:38px}.preview-strip{bottom:8px;padding:6px 7px}}

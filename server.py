@@ -19,6 +19,7 @@ import datetime
 import hashlib
 import hmac
 import html
+import io
 import json
 import mimetypes
 import os
@@ -41,6 +42,12 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from tasks import TaskCenter
 import syspanel
+
+try:
+    from PIL import Image, ImageOps
+except Exception:
+    Image = None
+    ImageOps = None
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(APP_DIR, "static")
@@ -65,7 +72,7 @@ TEXT_EXT = {"txt", "md", "markdown", "json", "js", "ts", "jsx", "tsx", "css", "h
 APPEARANCE_THEMES = {"default", "ocean", "sakura", "nord", "dark", "amber"}
 APPEARANCE_DENSITIES = {"normal", "compact"}
 CHUNK = 1 << 20
-VERSION = "4.5.1"
+VERSION = "4.6.0"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -1919,6 +1926,61 @@ class Cloud:
 
     def trash_root(self):
         return os.path.join(self.root, TRASH)
+
+    def thumbnail(self, rel, width=160):
+        """Optional image thumbnail using Pillow when available; returns (bytes, ctype) or None."""
+        if Image is None:
+            return None
+        try:
+            width = int(width)
+        except (TypeError, ValueError):
+            width = 160
+        width = max(48, min(480, width))
+        abs_p, _rel_norm = self.safe(rel)
+        if not os.path.isfile(abs_p):
+            raise ValueError("文件不存在")
+        try:
+            st = os.stat(abs_p)
+        except OSError:
+            return None
+        key = hashlib.sha1(("%s|%d|%d|%d|v1" % (
+            abs_p, st.st_size, getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)), width
+        )).encode("utf-8", "ignore")).hexdigest()
+        cache_dir = os.path.join(tempfile.gettempdir(), "homecloud-thumbs")
+        cache_path = os.path.join(cache_dir, key + ".jpg")
+        try:
+            if os.path.isfile(cache_path):
+                with open(cache_path, "rb") as f:
+                    return f.read(), "image/jpeg"
+        except OSError:
+            pass
+        try:
+            os.makedirs(cache_dir, exist_ok=True)
+            with Image.open(abs_p) as im:
+                if ImageOps is not None:
+                    try:
+                        im = ImageOps.exif_transpose(im)
+                    except Exception:
+                        pass
+                if im.mode not in ("RGB", "L"):
+                    im = im.convert("RGB")
+                im.thumbnail((width, width), Image.LANCZOS)
+                buf = io.BytesIO()
+                im.save(buf, "JPEG", quality=82, optimize=True)
+                data = buf.getvalue()
+            tmp = cache_path + ".%d.part" % os.getpid()
+            with open(tmp, "wb") as f:
+                f.write(data)
+            try:
+                os.replace(tmp, cache_path)
+            except OSError:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+            return data, "image/jpeg"
+        except Exception:
+            return None
 
     # ---------- read ----------
     def list_dir(self, rel):
@@ -3951,6 +4013,25 @@ class Handler(BaseHTTPRequestHandler):
                     return self.fail("分类不支持", 400)
                 return self.json({"ok": True, "entries": self.cloud.collect(kind),
                                   "usage": self.cloud.usage()})
+            if path == "/api/thumb":
+                rel = (q.get("path") or [""])[0]
+                abs_p, rel_norm = self.cloud.safe(rel)
+                if not os.path.isfile(abs_p):
+                    return self.fail("文件不存在", 404)
+                try:
+                    width = int((q.get("w") or ["160"])[0])
+                except (TypeError, ValueError):
+                    width = 160
+                got = self.cloud.thumbnail(rel, width)
+                if not got:
+                    return self.send_fs_file(abs_p, download=None, inline=True)
+                data, ctype = got
+                self.send_headers(200, ctype, len(data), extra={"Cache-Control": "private, max-age=86400"})
+                try:
+                    self.wfile.write(data)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                return
             if path == "/download" or path == "/file":
                 abs_p, rel_norm = self.cloud.safe(q.get("path", [""])[0])
                 inline = path == "/file" or q.get("inline", ["0"])[0] == "1"

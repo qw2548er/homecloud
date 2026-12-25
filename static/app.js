@@ -4,14 +4,22 @@
 const $ = (id) => document.getElementById(id);
 const API = '/api';
 
+function readSortPref(storageKey, fallback, allowed) {
+  try {
+    const j = JSON.parse(localStorage.getItem(storageKey) || 'null');
+    if (j && allowed.includes(j.key) && (j.dir === 1 || j.dir === -1)) return { key: j.key, dir: j.dir };
+  } catch (e) {}
+  return { ...fallback };
+}
+
 const state = {
   view: 'all',           // all | image | video | doc | trash
   path: '',
   entries: [],
   usage: null,
   selected: new Set(),
-  sort: { key: 'name', dir: 1 },
-  imageSort: { key: 'shot', dir: -1 },
+  sort: readSortPref('hc_sort_general', { key: 'name', dir: 1 }, ['name', 'size', 'mtime']),
+  imageSort: readSortPref('hc_sort_image', { key: 'shot', dir: -1 }, ['shot', 'name', 'size']),
   viewMode: localStorage.getItem('hc_viewmode') || 'list',
   search: '',
   authRequired: false,
@@ -113,6 +121,7 @@ function debounce(fn, ms) {
 }
 function downloadUrl(p) { return '/download?path=' + encodeURIComponent(p); }
 function inlineUrl(p) { return '/file?path=' + encodeURIComponent(p); }
+function thumbUrl(p, w) { return '/api/thumb?path=' + encodeURIComponent(p) + '&w=' + (w || 160); }
 async function copyText(text) {
   try {
     await navigator.clipboard.writeText(text);
@@ -529,9 +538,9 @@ function typeIconHtml(item) {
   const kind = item.kind || (item.is_dir ? 'folder' : 'file');
   return '<span class="type-icon ' + kind + '"><svg><use href="#' + iconOf(kind) + '"/></svg></span>';
 }
-function thumbIconHtml(item) {
+function thumbIconHtml(item, w) {
   if (item.kind === 'image') {
-    return '<span class="type-icon image"><img loading="lazy" src="' + escapeHtml(inlineUrl(item._path)) + '" alt=""></span>';
+    return '<span class="type-icon image"><img loading="lazy" decoding="async" src="' + escapeHtml(thumbUrl(item._path, w || 320)) + '" alt=""></span>';
   }
   return typeIconHtml(item);
 }
@@ -579,8 +588,10 @@ function renderList() {
   const html = items.map((item) => {
     const sel = state.selected.has(item._path);
     const useShot = state.view === 'image' && !item.is_dir;
+    const shotTs = useShot ? shotAtOf(item) : null;
     const timeLabel = state.view === 'trash' ? fmtTime(item.deleted_at)
-      : (useShot ? fmtTime(shotAtOf(item)) : fmtTime(item.mtime));
+      : (useShot ? (shotTs ? fmtTime(shotTs) : '未知') : fmtTime(item.mtime));
+    const timeTitle = useShot ? (shotTs ? '拍摄时间' : '拍摄时间未知（无 EXIF 或文件名时间）') : '';
     const actionBtn = state.view === 'trash'
       ? '<button class="icon-btn" data-act="restore" title="还原"><svg><use href="#i-restore"/></svg></button>'
       : '<button class="icon-btn" data-act="more" title="更多"><svg><use href="#i-more"/></svg></button>';
@@ -589,12 +600,12 @@ function renderList() {
         (state.dragMode && ['all', 'image', 'video', 'doc', 'favorites', 'recent'].includes(state.view) && !(state.me && state.me.readonly) ? ' draggable="true"' : '') + '>' +
         '<label class="chk"><input type="checkbox"' + (sel ? ' checked' : '') + '></label>' +
         '<div class="name-cell">' +
-          ((state.viewMode === 'grid' || item.kind === 'image') ? thumbIconHtml(item) : typeIconHtml(item)) +
+          ((state.viewMode === 'grid' || item.kind === 'image') ? thumbIconHtml(item, state.viewMode === 'grid' ? 320 : 96) : typeIconHtml(item)) +
           '<div class="name-main"><span class="name-text">' + escapeHtml(item.name) + '</span>' + subLine(item) + '</div>' +
         '</div>' +
         '<span class="size-cell"' + (item.is_dir && state.view !== 'trash' ? ' data-dir-size="' + escapeHtml(item._path) + '"' : '') + '>' +
           (item.is_dir ? '—' : fmtSize(item.size)) + '</span>' +
-        '<span class="time-cell">' + timeLabel + '</span>' +
+        '<span class="time-cell"' + (timeTitle ? ' title="' + escapeHtml(timeTitle) + '"' : '') + '>' + timeLabel + '</span>' +
         '<span class="ops-cell">' + actionBtn + '</span>' +
       '</div>'
     );
@@ -3279,7 +3290,38 @@ let previewIndex = -1;
 let previewAnim = 0;
 let pvZoom = 1, pvPanX = 0, pvPanY = 0;
 let pvStripTimer = null;
-let pvPreload = [];
+let pvStripObserver = null;
+let pvRefreshZoom = null;
+let pvPreloadQueue = [];
+let pvPreloadSet = new Set();
+let pvPreloadActive = 0;
+
+function pumpPreviewPreload() {
+  while (pvPreloadActive < 2 && pvPreloadQueue.length) {
+    const src = pvPreloadQueue.shift();
+    pvPreloadActive += 1;
+    const im = new Image();
+    const done = () => {
+      pvPreloadActive = Math.max(0, pvPreloadActive - 1);
+      pumpPreviewPreload();
+    };
+    im.onload = done;
+    im.onerror = done;
+    im.src = src;
+  }
+}
+function queuePreviewPreload(it) {
+  if (!it) return;
+  const src = inlineUrl(it._path);
+  if (pvPreloadSet.has(src)) return;
+  pvPreloadSet.add(src);
+  pvPreloadQueue.push(src);
+  pumpPreviewPreload();
+}
+function clearPreviewPreload() {
+  pvPreloadQueue.length = 0;
+  pvPreloadSet.clear();
+}
 
 function schedulePreviewStripHide() {
   clearTimeout(pvStripTimer);
@@ -3303,6 +3345,10 @@ function hidePreviewStrip() {
 function renderPreviewStrip(imgIdxs, curIdx, list) {
   const strip = $('previewStrip');
   if (!strip) return;
+  if (pvStripObserver) {
+    pvStripObserver.disconnect();
+    pvStripObserver = null;
+  }
   if (imgIdxs.length < 2) {
     strip.hidden = true;
     strip.innerHTML = '';
@@ -3312,7 +3358,7 @@ function renderPreviewStrip(imgIdxs, curIdx, list) {
     const it = list[idx];
     const active = idx === curIdx;
     return '<button class="pv-thumb' + (active ? ' active' : '') + '" data-pv-idx="' + idx + '" title="' + escapeHtml(it.name) + '">' +
-      '<img loading="lazy" src="' + escapeHtml(inlineUrl(it._path)) + '" alt=""></button>';
+      '<img data-src="' + escapeHtml(thumbUrl(it._path, 128)) + '" alt="" decoding="async"></button>';
   }).join('');
   strip.querySelectorAll('.pv-thumb').forEach((b) => {
     b.onclick = (ev) => {
@@ -3326,6 +3372,26 @@ function renderPreviewStrip(imgIdxs, curIdx, list) {
     };
   });
   showPreviewStrip();
+  const loadThumb = (img) => {
+    const src = img.getAttribute('data-src');
+    if (!src) return;
+    img.removeAttribute('data-src');
+    img.src = src;
+  };
+  const pendingImgs = [...strip.querySelectorAll('img[data-src]')];
+  if ('IntersectionObserver' in window) {
+    pvStripObserver = new IntersectionObserver((entries, obs) => {
+      entries.forEach((en) => {
+        if (en.isIntersecting) {
+          loadThumb(en.target);
+          obs.unobserve(en.target);
+        }
+      });
+    }, { root: strip, rootMargin: '160px' });
+    pendingImgs.forEach((img) => pvStripObserver.observe(img));
+  } else {
+    pendingImgs.forEach(loadThumb);
+  }
   requestAnimationFrame(() => {
     const active = strip.querySelector('.pv-thumb.active');
     if (!active) return;
@@ -3347,11 +3413,14 @@ function showPreviewInfo(item, img) {
     '<div class="pv-info-row"><span>尺寸</span><b data-pv-dims>' + dims + '</b></div>' +
     '<div class="pv-info-row"><span>大小</span><b>' + fmtSize(item.size) + '</b></div>' +
     '<div class="pv-info-row"><span>拍摄时间</span><b>' +
-      (shotAtOf(item) ? (fmtTime(shotAtOf(item)) + (shotSourceOf(item) === 'exif' ? '（EXIF）' : (shotSourceOf(item) === 'name' ? '（文件名）' : ''))) : '未知') +
+      (shotAtOf(item) ? (fmtTime(shotAtOf(item)) + (shotSourceOf(item) === 'exif' ? '（EXIF）' : (shotSourceOf(item) === 'name' ? '（文件名）' : ''))) : '未知（无 EXIF / 文件名时间）') +
     '</b></div>' +
     '<div class="pv-info-row"><span>修改时间</span><b>' + fmtTime(item.mtime) + '</b></div>' +
-    '<div class="pv-info-row"><span>路径</span><b class="pv-info-path">' + escapeHtml(item._path || '') + '</b></div>';
+    '<div class="pv-info-row"><span>路径</span><b class="pv-info-path">' + escapeHtml(item._path || '') + '</b></div>' +
+    '<button class="pv-info-copy" id="pvCopyPath">复制路径</button>';
   panel.hidden = false;
+  const copyPathBtn = panel.querySelector('#pvCopyPath');
+  if (copyPathBtn) copyPathBtn.onclick = (ev) => { ev.stopPropagation(); copyText(item._path || ''); };
   if (img && !ready) {
     img.addEventListener('load', () => {
       if (panel.hidden || panel.dataset.path !== item._path) return;
@@ -3387,6 +3456,7 @@ function renderPreview() {
     $('previewPrev').hidden = previewList.length < 2;
     $('previewNext').hidden = previewList.length < 2;
     if (infoBtn) infoBtn.hidden = true;
+    pvRefreshZoom = null;
     hidePreviewStrip();
   }
   if (kind === 'image') {
@@ -3433,6 +3503,7 @@ function renderPreview() {
         mainEl.style.transform = 'translate(-50%,-50%) translate(' + pvPanX + 'px,' + pvPanY + 'px) scale(' + pvZoom + ')';
       }
     };
+    pvRefreshZoom = applyZoom;
     const endSwipeVisuals = () => {
       stage.classList.remove('dragging');
       if (prevEl) { prevEl.style.transition = ''; prevEl.style.transform = ''; }
@@ -3469,17 +3540,10 @@ function renderPreview() {
       };
     }
     renderPreviewStrip(imgIdxs, previewIndex, previewList);
-    const preloadImage = (it) => {
-      if (!it) return;
-      const im = new Image();
-      im.src = inlineUrl(it._path);
-      pvPreload.push(im);
-      if (pvPreload.length > 8) pvPreload.shift();
-    };
     [2, 3].forEach((off) => {
       if (imgIdxs.length > off) {
-        preloadImage(previewList[imgIdxs[(pos + off) % imgIdxs.length]]);
-        preloadImage(previewList[imgIdxs[(pos - off + imgIdxs.length) % imgIdxs.length]]);
+        queuePreviewPreload(previewList[imgIdxs[(pos + off) % imgIdxs.length]]);
+        queuePreviewPreload(previewList[imgIdxs[(pos - off + imgIdxs.length) % imgIdxs.length]]);
       }
     });
     mainEl.addEventListener('click', (ev) => {
@@ -3704,7 +3768,12 @@ function closePreview() {
   const infoBtn = $('previewInfo');
   if (infoBtn) infoBtn.hidden = true;
   pvZoom = 1; pvPanX = 0; pvPanY = 0;
-  pvPreload = [];
+  pvRefreshZoom = null;
+  if (pvStripObserver) {
+    pvStripObserver.disconnect();
+    pvStripObserver = null;
+  }
+  clearPreviewPreload();
 }
 
 /* ---------------- 上传 ---------------- */
@@ -3986,6 +4055,9 @@ function bindEvents() {
       const target = state.view === 'image' ? state.imageSort : state.sort;
       if (target.key === key) target.dir = -target.dir;
       else { target.key = key; target.dir = (key === 'shot' ? -1 : 1); }
+      try {
+        localStorage.setItem(state.view === 'image' ? 'hc_sort_image' : 'hc_sort_general', JSON.stringify(target));
+      } catch (e) {}
       renderList();
       renderToolbar();
       renderStatus();
@@ -4447,6 +4519,11 @@ function bindEvents() {
       pvStripEl.addEventListener(ev, () => { if (!pvStripEl.hidden) schedulePreviewStripHide(); }, { passive: true });
     });
   }
+  const pvOnResize = () => {
+    if (pvRefreshZoom && !$('preview').hidden) pvRefreshZoom();
+  };
+  window.addEventListener('resize', pvOnResize);
+  window.addEventListener('orientationchange', () => setTimeout(pvOnResize, 120));
 
   // 弹窗
   $('overlay').addEventListener('mousedown', (e) => { if (e.target === $('overlay')) closeDialog(); });
