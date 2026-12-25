@@ -278,3 +278,18 @@ homecloud/
 ## 开源协议
 
 本项目基于 [MIT License](LICENSE) 开源：可以随便用、随便改、随便拿去商用，保留版权声明即可。
+
+## 测试与维护
+
+- 维护、备份格式与权限说明见 [docs/MAINTENANCE.md](docs/MAINTENANCE.md)。
+- 本地快速自测：
+
+```bash
+node --check static/app.js
+python3 -m py_compile server.py syspanel.py
+node tests/ui_share_dialog_test.mjs
+node tests/ui_gallery_helpers_test.mjs
+python3 tests/cloud_safety_test.py
+```
+
+- 完整测试与冒烟测试在 `.github/workflows/ci.yml` 中运行，CI 通过再发布。

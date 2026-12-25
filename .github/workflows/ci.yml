@@ -14,9 +14,13 @@ jobs:
         with:
           python-version: "3.12"
       - name: Python 语法检查
-        run: python -m py_compile server.py syspanel.py tests/smoke_test.py tests/power_test.py tests/server_panel_test.py tests/features_test.py tests/v4_test.py tools/backup.py tests/backup_test.py
+        run: python -m py_compile server.py syspanel.py tests/smoke_test.py tests/power_test.py tests/server_panel_test.py tests/features_test.py tests/v4_test.py tests/cloud_safety_test.py tools/backup.py tests/backup_test.py
       - name: 前端弹窗自测
         run: node tests/ui_share_dialog_test.mjs
+      - name: 图库前端辅助函数自测
+        run: node tests/ui_gallery_helpers_test.mjs
+      - name: 拍摄时间、缩略图与整盘备份自测
+        run: python tests/cloud_safety_test.py
       - name: 备份引擎自测
         run: python tests/backup_test.py
       - name: 服务启停接口自测
