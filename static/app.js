@@ -41,6 +41,7 @@ const state = {
   termOut: '',
   termBusy: false,
   sysTab: localStorage.getItem('hc_systab') || 'overview',
+  sysHoldPoll: false,
   tasksTimer: null,
   tasksData: null,
   deferredPrompt: null,
@@ -1688,7 +1689,7 @@ async function refreshSystem() {
 function startSysPoll() {
   if (state.sysTimer) return;
   state.sysTimer = setInterval(async () => {
-    if (state.view !== 'system') return;
+    if (state.view !== 'system' || state.sysHoldPoll) return;
     try {
       await refreshSystem();
       renderSystemCards();
@@ -1849,6 +1850,11 @@ function renderSystemCards() {
       '<div class="sys-kv"><span>备份内容</span><b>照片 / 视频 · 文档 · 安装包 · 联系人导出</b></div>' +
       '<p class="sys-note">按「设备名 + 时间」存快照，重复文件按 SHA1 秒传；可手动或定时备份，也能一键恢复到手机。</p>' +
       '<div class="sys-actions"><button class="btn primary" id="btnOpenBackup">打开手机备份</button></div></section>' +
+    '<section class="sys-card" data-group="apps"><div class="sys-card-head">云盘整盘备份<span class="pill off">ZIP · 管理员</span></div>' +
+      '<p class="sys-note">导出云盘里的全部文件，以及名称/外观配置（不含回收站、历史版本、分享与收藏记录）。恢复会先校验备份包，再把同名文件覆盖恢复，并保留回滚副本；云盘里多出来的文件不会被删除。</p>' +
+      '<div class="sys-actions"><button class="btn primary" id="btnCloudBackupExport">导出备份</button>' +
+      '<button class="btn" id="btnCloudBackupImport">导入恢复</button>' +
+      '<input type="file" id="cloudBackupFile" accept=".zip,application/zip" hidden></div></section>' +
     '<section class="sys-card" data-group="apps"><div class="sys-card-head">外观 / 美化包<span class="pill off">美化包 / 尺寸 / 颜色 / 图标</span></div>' +
       '<div class="sys-subtitle">美化包</div><div class="theme-row" id="themeRow">' +
       Object.entries(THEME_PACKS).map(([k, v]) =>
@@ -1938,6 +1944,46 @@ function renderSystemCards() {
   if (rootBtn) rootBtn.onclick = actionChangeRoot;
   const openBackupBtn = $('btnOpenBackup');
   if (openBackupBtn) openBackupBtn.onclick = () => openView('backup');
+  const cloudExportBtn = $('btnCloudBackupExport');
+  if (cloudExportBtn) cloudExportBtn.onclick = () => { window.location.href = API + '/cloud/backup/export'; };
+  const cloudImportBtn = $('btnCloudBackupImport');
+  const cloudBackupFile = $('cloudBackupFile');
+  if (cloudImportBtn && cloudBackupFile) {
+    cloudImportBtn.onclick = () => {
+      state.sysHoldPoll = true;
+      cloudBackupFile.click();
+    };
+    cloudBackupFile.addEventListener('cancel', () => { state.sysHoldPoll = false; });
+    cloudBackupFile.onchange = async (e) => {
+      const f = e.target.files && e.target.files[0];
+      e.target.value = '';
+      if (!f) { state.sysHoldPoll = false; return; }
+      state.sysHoldPoll = true;
+      const ok = await dialogConfirm({
+        title: '恢复云盘备份？',
+        message: '将把备份里的文件恢复到云盘，同名文件会被覆盖（不会删除云盘里多出来的文件）。\n\n备份包：' + f.name + '（' + fmtSize(f.size) + '）',
+        okText: '开始恢复', danger: true,
+      });
+      if (!ok) { state.sysHoldPoll = false; return; }
+      toast('正在上传并恢复备份…', 'ok');
+      try {
+        const r = await fetch(API + '/cloud/backup/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/zip' },
+          body: f,
+        });
+        let j = null;
+        try { j = await r.json(); } catch (err) { j = null; }
+        if (r.status === 401) { showLogin(); throw new Error('需要密码登录'); }
+        if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || ('恢复失败（' + r.status + '）'));
+        toast('恢复完成：' + j.files + ' 个文件', 'ok');
+        setTimeout(() => window.location.reload(), 700);
+      } catch (err) {
+        state.sysHoldPoll = false;
+        toast(err.message, 'err');
+      }
+    };
+  }
   const dupBtn = $('btnDuplicates');
   if (dupBtn) dupBtn.onclick = actionDuplicates;
   const saveTrashBtn = $('btnSaveTrash');

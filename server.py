@@ -72,7 +72,7 @@ TEXT_EXT = {"txt", "md", "markdown", "json", "js", "ts", "jsx", "tsx", "css", "h
 APPEARANCE_THEMES = {"default", "ocean", "sakura", "nord", "dark", "amber"}
 APPEARANCE_DENSITIES = {"normal", "compact"}
 CHUNK = 1 << 20
-VERSION = "4.6.0"
+VERSION = "4.7.0"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -3075,6 +3075,196 @@ class Cloud:
         name = (os.path.basename(abs_p) or "云盘文件夹") + ".zip"
         return tmp.name, name
 
+    def backup_zip(self):
+        """Export user-visible cloud files plus appearance/name config as a zip."""
+        skip_names = {TRASH, VERSIONS, SHARES_FILE, BSHARES_FILE, GUESTS_FILE,
+                      FAVORITES_FILE, RECENT_FILE}
+        tmp = tempfile.NamedTemporaryFile(prefix="homecloud-backup-", suffix=".zip", delete=False)
+        tmp.close()
+        count = 0
+        total = 0
+        try:
+            with zipfile.ZipFile(tmp.name, "w", zipfile.ZIP_DEFLATED, allowZip64=True,
+                                 compresslevel=3) as z:
+                for base, dirs, files in os.walk(self.root):
+                    dirs[:] = sorted(
+                        d for d in dirs
+                        if d not in skip_names and not d.startswith(".hcpart-")
+                        and not os.path.islink(os.path.join(base, d))
+                    )
+                    rel_base = os.path.relpath(base, self.root)
+                    if rel_base != ".":
+                        z.writestr("files/" + rel_base.replace(os.sep, "/") + "/", "")
+                    for name in sorted(files):
+                        if name in skip_names or name.startswith(".hcpart-"):
+                            continue
+                        fp = os.path.join(base, name)
+                        if os.path.islink(fp) or not os.path.isfile(fp):
+                            continue
+                        rel = os.path.relpath(fp, self.root).replace(os.sep, "/")
+                        try:
+                            z.write(fp, "files/" + rel)
+                            count += 1
+                            total += os.path.getsize(fp)
+                        except OSError:
+                            pass
+                manifest = {
+                    "format": "homecloud-backup",
+                    "version": 1,
+                    "created_at": int(time.time()),
+                    "app_version": VERSION,
+                    "name": self.name,
+                    "files": count,
+                }
+                z.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=1))
+                cfg = {"name": self.name, "appearance": get_appearance()}
+                z.writestr("config.json", json.dumps(cfg, ensure_ascii=False, indent=1))
+        except Exception:
+            try:
+                os.remove(tmp.name)
+            except OSError:
+                pass
+            raise
+        name = "homecloud-backup-%s.zip" % time.strftime("%Y%m%d-%H%M%S")
+        return tmp.name, name, count, total
+
+    def restore_backup_zip(self, zip_path):
+        """Validate a HomeCloud backup and restore its files by overwrite/merge with rollback."""
+        max_files = 50000
+        max_total = 4 * 1024 * 1024 * 1024
+        with zipfile.ZipFile(zip_path) as z:
+            try:
+                manifest = json.loads(z.read("manifest.json").decode("utf-8"))
+            except Exception:
+                raise ValueError("不是有效的云盘备份包（缺少 manifest.json）")
+            if (not isinstance(manifest, dict) or manifest.get("format") != "homecloud-backup"
+                    or manifest.get("version") != 1):
+                raise ValueError("备份包格式不对或版本不支持")
+            files = []
+            dirs = []
+            total = 0
+            for info in z.infolist():
+                name = info.filename
+                if not name or name in ("manifest.json", "config.json"):
+                    continue
+                if name.endswith("/"):
+                    if name.startswith("files/"):
+                        rel = name[6:].rstrip("/")
+                        if rel:
+                            if ("\\" in rel or rel.startswith("/")
+                                    or any(p in ("", ".", "..") for p in rel.split("/"))):
+                                raise ValueError("备份包含不安全的路径")
+                            dirs.append(rel)
+                    continue
+                if not name.startswith("files/"):
+                    raise ValueError("备份包含不支持的路径")
+                rel = name[6:]
+                if ("\\" in rel or rel.startswith("/") or "\x00" in rel
+                        or any(p in ("", ".", "..") for p in rel.split("/"))):
+                    raise ValueError("备份包含不安全的路径")
+                if ((info.external_attr >> 16) & 0o170000) == 0o120000:
+                    raise ValueError("备份不能包含符号链接")
+                if info.file_size > 2 * 1024 * 1024 * 1024:
+                    raise ValueError("备份里有单个文件超过 2GB")
+                total += info.file_size
+                if total > max_total or len(files) >= max_files:
+                    raise ValueError("备份包太大或文件太多")
+                files.append((info, rel))
+            try:
+                cfg = json.loads(z.read("config.json").decode("utf-8"))
+            except KeyError:
+                cfg = None
+            except Exception:
+                raise ValueError("备份包配置文件损坏")
+            root = self._root
+            root_prefix = os.path.abspath(root) + os.sep
+            rollback = tempfile.mkdtemp(prefix="homecloud-rollback-",
+                                        dir=os.path.dirname(root) or ".")
+            created = []
+            overwritten = []
+            written = 0
+            tmp_dest = None
+            try:
+                for rel in dirs:
+                    dest = os.path.join(root, *rel.split("/"))
+                    if not os.path.abspath(dest).startswith(root_prefix):
+                        raise ValueError("备份包含不安全的路径")
+                    os.makedirs(dest, exist_ok=True)
+                for info, rel in files:
+                    dest = os.path.join(root, *rel.split("/"))
+                    if not os.path.abspath(dest).startswith(root_prefix):
+                        raise ValueError("备份包含不安全的路径")
+                    if os.path.isdir(dest):
+                        raise ValueError("备份里的文件与现有文件夹重名：%s" % rel)
+                    os.makedirs(os.path.dirname(dest), exist_ok=True)
+                    existed = os.path.exists(dest)
+                    if existed:
+                        rb = os.path.join(rollback, *rel.split("/"))
+                        os.makedirs(os.path.dirname(rb), exist_ok=True)
+                        shutil.copy2(dest, rb)
+                        overwritten.append(rel)
+                    tmp_dest = dest + ".hcrestore.tmp"
+                    with z.open(info) as src, open(tmp_dest, "wb") as out:
+                        shutil.copyfileobj(src, out, CHUNK)
+                    os.replace(tmp_dest, dest)
+                    tmp_dest = None
+                    if not existed:
+                        created.append(rel)
+                    written += 1
+            except Exception:
+                for rel in created:
+                    try:
+                        os.remove(os.path.join(root, *rel.split("/")))
+                    except OSError:
+                        pass
+                for rel in overwritten:
+                    rb = os.path.join(rollback, *rel.split("/"))
+                    dest = os.path.join(root, *rel.split("/"))
+                    if os.path.isfile(rb):
+                        try:
+                            os.makedirs(os.path.dirname(dest), exist_ok=True)
+                            shutil.copy2(rb, dest)
+                        except OSError:
+                            pass
+                raise
+            finally:
+                if tmp_dest:
+                    try:
+                        os.remove(tmp_dest)
+                    except OSError:
+                        pass
+                shutil.rmtree(rollback, ignore_errors=True)
+        applied = False
+        if isinstance(cfg, dict):
+            try:
+                settings = load_settings()
+                changed = False
+                nm = str(cfg.get("name") or "").strip()
+                if 1 <= len(nm) <= 24 and settings.get("name") != nm:
+                    settings["name"] = nm
+                    self.name = nm
+                    changed = True
+                app = cfg.get("appearance")
+                if isinstance(app, dict):
+                    color = str(app.get("color") or "").strip()
+                    icon = str(app.get("icon") or "cloud").strip()
+                    theme = str(app.get("theme") or "default").strip()
+                    density = str(app.get("density") or "normal").strip()
+                    if (re.fullmatch(r"#[0-9a-fA-F]{6}", color) and icon in APPEARANCE_ICONS
+                            and theme in APPEARANCE_THEMES and density in APPEARANCE_DENSITIES):
+                        settings["appearance"] = {
+                            "color": color.lower(), "icon": icon,
+                            "theme": theme, "density": density,
+                        }
+                        changed = True
+                if changed:
+                    save_settings(settings)
+                    applied = True
+            except Exception:
+                applied = False
+        self._usage_cache = None
+        return {"files": written, "bytes": total, "config": applied}
+
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "HomeCloud/" + VERSION
@@ -3990,6 +4180,16 @@ class Handler(BaseHTTPRequestHandler):
                     pass
                 return
 
+            if path == "/api/cloud/backup/export":
+                self.require_admin()
+                tmp_name, download_name, count, total = self.cloud.backup_zip()
+                try:
+                    return self.send_fs_file(tmp_name, download=download_name)
+                finally:
+                    try:
+                        os.remove(tmp_name)
+                    except OSError:
+                        pass
             if path == "/api/list":
                 rel, entries = self.cloud.list_dir(q.get("path", [""])[0])
                 return self.json({"ok": True, "path": rel, "entries": entries,
@@ -4545,6 +4745,38 @@ class Handler(BaseHTTPRequestHandler):
                 security_log("unauthorized", ip=self.client_address[0], path=path,
                              ua=self.headers.get("User-Agent") or "")
                 return self.need_auth()
+
+            if path == "/api/cloud/backup/import":
+                self.require_admin()
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    length = 0
+                if length <= 0:
+                    return self.fail("没有收到备份文件", 400)
+                if length > 2 * 1024 * 1024 * 1024:
+                    return self.fail("备份文件超过 2GB，无法导入", 400)
+                tmp = tempfile.NamedTemporaryFile(prefix="homecloud-upload-", suffix=".zip", delete=False)
+                tmp_path = tmp.name
+                tmp.close()
+                try:
+                    got = 0
+                    with open(tmp_path, "wb") as out:
+                        while got < length:
+                            chunk = self.rfile.read(min(CHUNK, length - got))
+                            if not chunk:
+                                break
+                            out.write(chunk)
+                            got += len(chunk)
+                    if got != length:
+                        return self.fail("备份文件上传不完整，请重试", 400)
+                    result = self.cloud.restore_backup_zip(tmp_path)
+                    return self.ok(**result)
+                finally:
+                    try:
+                        os.remove(tmp_path)
+                    except OSError:
+                        pass
 
             if path == "/api/avatar":
                 ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()

@@ -864,3 +864,12 @@ html[data-theme="dark"] .tray-tools{background:#1e2532}
   background:rgba(255,255,255,.08);color:#dfe7f5;font-size:11.5px;cursor:pointer}
 .pv-info-copy:hover{background:rgba(255,255,255,.16)}
 @media (max-width:700px){.pv-thumb{width:38px;height:38px}.preview-strip{bottom:8px;padding:6px 7px}}
+
+/* 网格视图：完整图自适应显示，标题与时间占固定高度（时间位置不随图片比例移动） */
+.file-list.grid .type-icon.image{background:#eef2f8}
+.file-list.grid .type-icon.image img{object-fit:contain;background:#eef2f8}
+html[data-theme="dark"] .file-list.grid .type-icon.image,
+html[data-theme="dark"] .file-list.grid .type-icon.image img{background:#0f1520}
+.file-list.grid .name-main{flex:none}
+.file-list.grid .name-sub{height:1.45em;line-height:1.45}
+.file-list.grid .time-cell{height:1.5em;line-height:1.5;overflow:hidden}
