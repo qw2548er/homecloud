@@ -1685,6 +1685,13 @@ function renderSystemCards() {
   const sys = state.system;
   if (!sys) return;
   const p = $('sysPage');
+  const appCur = state.appearance || {};
+  const appPick = {
+    theme: state.newTheme || appCur.theme || 'default',
+    density: state.newDensity || appCur.density || 'normal',
+    color: (state.newColor || appCur.color || '#2563eb').toLowerCase(),
+    icon: state.newIcon || appCur.icon || 'cloud',
+  };
   const auto = sys.autostart || {};
   const tun = sys.tunnel || {};
   const authInfo = sys.auth || {};
@@ -1808,20 +1815,20 @@ function renderSystemCards() {
     '<section class="sys-card" data-group="apps"><div class="sys-card-head">外观 / 美化包<span class="pill off">美化包 / 尺寸 / 颜色 / 图标</span></div>' +
       '<div class="sys-subtitle">美化包</div><div class="theme-row" id="themeRow">' +
       Object.entries(THEME_PACKS).map(([k, v]) =>
-        '<button class="theme-chip' + (((state.appearance || {}).theme || 'default') === k ? ' active' : '') + '" data-theme-pick="' + k + '">' + escapeHtml(v.name) + '</button>').join('') +
+        '<button class="theme-chip' + (appPick.theme === k ? ' active' : '') + '" data-theme-pick="' + k + '">' + escapeHtml(v.name) + '</button>').join('') +
       '</div>' +
       '<div class="sys-subtitle">界面尺寸</div><div class="theme-row" id="densityRow">' +
-      '<button class="theme-chip' + (((state.appearance || {}).density || 'normal') === 'normal' ? ' active' : '') + '" data-density-pick="normal">标准</button>' +
-      '<button class="theme-chip' + (((state.appearance || {}).density || 'normal') === 'compact' ? ' active' : '') + '" data-density-pick="compact">紧凑</button>' +
+      '<button class="theme-chip' + (appPick.density === 'normal' ? ' active' : '') + '" data-density-pick="normal">标准</button>' +
+      '<button class="theme-chip' + (appPick.density === 'compact' ? ' active' : '') + '" data-density-pick="compact">紧凑</button>' +
       '</div>' +
       '<div class="sys-subtitle">主题色</div><div class="color-row" id="colorRow">' +
       ['#2563eb', '#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#14b8a6', '#f43f5e'].map((c) =>
-        '<button class="color-dot' + (((state.appearance || {}).color || '#2563eb').toLowerCase() === c ? ' active' : '') + '" data-color="' + c + '" style="background:' + c + '"></button>').join('') +
-      '<input class="sys-input" id="customColor" placeholder="#RRGGBB" maxlength="7" style="max-width:110px;flex:none">' +
+        '<button class="color-dot' + (appPick.color === c ? ' active' : '') + '" data-color="' + c + '" style="background:' + c + '"></button>').join('') +
+      '<input class="sys-input" id="customColor" placeholder="#RRGGBB" maxlength="7" style="max-width:110px;flex:none" value="' + escapeHtml(appPick.color) + '">' +
       '</div>' +
       '<div class="sys-subtitle">图标</div><div class="icon-row" id="iconRow">' +
       ['cloud', 'folder', 'star', 'heart', 'bolt', 'moon'].map((k) =>
-        '<button class="icon-choice' + (((state.appearance || {}).icon || 'cloud') === k ? ' active' : '') + '" data-icon="' + k + '"><svg><use href="#i-' + k + '"/></svg></button>').join('') +
+        '<button class="icon-choice' + (appPick.icon === k ? ' active' : '') + '" data-icon="' + k + '"><svg><use href="#i-' + k + '"/></svg></button>').join('') +
       '</div>' +
       '<div class="sys-actions"><button class="btn primary" id="btnSaveAppearance">保存外观</button></div></section>' +
     '<section class="sys-card" data-group="apps"><div class="sys-card-head">手机入口<span class="pill off">两种方式</span></div>' +
