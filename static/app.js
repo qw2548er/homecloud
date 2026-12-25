@@ -11,6 +11,7 @@ const state = {
   usage: null,
   selected: new Set(),
   sort: { key: 'name', dir: 1 },
+  imageSort: { key: 'shot', dir: -1 },
   viewMode: localStorage.getItem('hc_viewmode') || 'list',
   search: '',
   authRequired: false,
@@ -72,6 +73,21 @@ function fmtTime(ts) {
   const d = new Date(ts * 1000);
   const p = (x) => String(x).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+const NAME_SHOT_RE = /(?:^|[^\d])((?:19|20)\d{2})[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12]\d|3[01])[-_. T]?([01]\d|2[0-3])[-_.:]?([0-5]\d)[-_.:]?([0-5]\d)(?:\d{1,3})?(?!\d)/;
+function shotAtOf(item) {
+  if (!item) return null;
+  if (item.shot_at != null) return item.shot_at;
+  if (item.kind !== 'image') return null;
+  const m = NAME_SHOT_RE.exec(String(item.name || ''));
+  if (!m) return null;
+  const d = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
+  const t = Math.floor(d.getTime() / 1000);
+  return (isNaN(t) || t <= 0) ? null : t;
+}
+function shotSourceOf(item) {
+  if (item && item.shot_source) return item.shot_source;
+  return (item && item.shot_at == null && shotAtOf(item) != null) ? 'name' : '';
 }
 function escapeHtml(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
@@ -358,10 +374,18 @@ async function load() {
 
 function sortedEntries() {
   const list = state.entries.slice();
-  const { key, dir } = state.sort;
+  const active = state.view === 'image' ? state.imageSort : state.sort;
+  const { key, dir } = active;
   const foldersFirst = state.view === 'all' && !state.search;
   list.sort((a, b) => {
     if (foldersFirst && !!a.is_dir !== !!b.is_dir) return a.is_dir ? -1 : 1;
+    if (key === 'shot') {
+      const av = shotAtOf(a), bv = shotAtOf(b);
+      if (av == null && bv == null) return a.name.localeCompare(b.name, 'zh-Hans-CN', { numeric: true }) * dir;
+      if (av == null) return 1;
+      if (bv == null) return -1;
+      return (av - bv) * dir;
+    }
     let r = 0;
     if (key === 'name') r = a.name.localeCompare(b.name, 'zh-Hans-CN', { numeric: true });
     else if (key === 'size') r = (a.size || 0) - (b.size || 0);
@@ -554,7 +578,9 @@ function renderList() {
 
   const html = items.map((item) => {
     const sel = state.selected.has(item._path);
-    const timeLabel = state.view === 'trash' ? fmtTime(item.deleted_at) : fmtTime(item.mtime);
+    const useShot = state.view === 'image' && !item.is_dir;
+    const timeLabel = state.view === 'trash' ? fmtTime(item.deleted_at)
+      : (useShot ? fmtTime(shotAtOf(item)) : fmtTime(item.mtime));
     const actionBtn = state.view === 'trash'
       ? '<button class="icon-btn" data-act="restore" title="还原"><svg><use href="#i-restore"/></svg></button>'
       : '<button class="icon-btn" data-act="more" title="更多"><svg><use href="#i-more"/></svg></button>';
@@ -2585,14 +2611,18 @@ function renderToolbar() {
     const cs = th.querySelector('.col-size');
     const ct = th.querySelector('.col-time');
     if (cs && cs.firstChild) cs.firstChild.nodeValue = isShares ? '下载次数' : '大小';
-    if (ct && ct.firstChild) ct.firstChild.nodeValue = isShares ? '有效期' : '修改时间';
+    if (ct) {
+      if (ct.firstChild) ct.firstChild.nodeValue = isShares ? '有效期' : (state.view === 'image' ? '拍摄时间' : '修改时间');
+      if (!isShares) ct.setAttribute('data-sort', state.view === 'image' ? 'shot' : 'mtime');
+    }
   }
   document.querySelectorAll('#viewToggle .seg-item').forEach((b) => {
     b.classList.toggle('active', b.getAttribute('data-mode') === state.viewMode);
   });
+  const activeSort = state.view === 'image' ? state.imageSort : state.sort;
   document.querySelectorAll('.sortable').forEach((el) => {
-    el.classList.toggle('asc', el.getAttribute('data-sort') === state.sort.key && state.sort.dir === 1);
-    el.classList.toggle('desc', el.getAttribute('data-sort') === state.sort.key && state.sort.dir === -1);
+    el.classList.toggle('asc', el.getAttribute('data-sort') === activeSort.key && activeSort.dir === 1);
+    el.classList.toggle('desc', el.getAttribute('data-sort') === activeSort.key && activeSort.dir === -1);
   });
 }
 
@@ -3316,6 +3346,9 @@ function showPreviewInfo(item, img) {
   panel.innerHTML = '<div class="pv-info-title">' + escapeHtml(item.name) + '</div>' +
     '<div class="pv-info-row"><span>尺寸</span><b data-pv-dims>' + dims + '</b></div>' +
     '<div class="pv-info-row"><span>大小</span><b>' + fmtSize(item.size) + '</b></div>' +
+    '<div class="pv-info-row"><span>拍摄时间</span><b>' +
+      (shotAtOf(item) ? (fmtTime(shotAtOf(item)) + (shotSourceOf(item) === 'exif' ? '（EXIF）' : (shotSourceOf(item) === 'name' ? '（文件名）' : ''))) : '未知') +
+    '</b></div>' +
     '<div class="pv-info-row"><span>修改时间</span><b>' + fmtTime(item.mtime) + '</b></div>' +
     '<div class="pv-info-row"><span>路径</span><b class="pv-info-path">' + escapeHtml(item._path || '') + '</b></div>';
   panel.hidden = false;
@@ -3950,8 +3983,9 @@ function bindEvents() {
   document.querySelectorAll('.sortable').forEach((el) => {
     el.onclick = () => {
       const key = el.getAttribute('data-sort');
-      if (state.sort.key === key) state.sort.dir = -state.sort.dir;
-      else { state.sort.key = key; state.sort.dir = 1; }
+      const target = state.view === 'image' ? state.imageSort : state.sort;
+      if (target.key === key) target.dir = -target.dir;
+      else { target.key = key; target.dir = (key === 'shot' ? -1 : 1); }
       renderList();
       renderToolbar();
       renderStatus();

@@ -15,6 +15,7 @@
 
 import argparse
 import base64
+import datetime
 import hashlib
 import hmac
 import html
@@ -27,6 +28,7 @@ import secrets
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -63,7 +65,7 @@ TEXT_EXT = {"txt", "md", "markdown", "json", "js", "ts", "jsx", "tsx", "css", "h
 APPEARANCE_THEMES = {"default", "ocean", "sakura", "nord", "dark", "amber"}
 APPEARANCE_DENSITIES = {"normal", "compact"}
 CHUNK = 1 << 20
-VERSION = "4.5.0"
+VERSION = "4.5.1"
 
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".homecloud")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -1290,21 +1292,213 @@ def ext_of(name):
     return name.rsplit(".", 1)[-1].lower() if "." in name else ""
 
 
+_NAME_TIME_RE = re.compile(
+    r"(?<!\d)((?:19|20)\d{2})[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12]\d|3[01])"
+    r"[-_. T]?([01]\d|2[0-3])[-_.:]?([0-5]\d)[-_.:]?([0-5]\d)(?:\d{1,3})?(?!\d)"
+)
+_EXIF_DT_RE = re.compile(r"^(\d{4})[:\-](\d{2})[:\-](\d{2})[ T](\d{2}):(\d{2}):(\d{2})")
+_shot_cache = {}
+_shot_cache_lock = threading.Lock()
+
+
+def _stamp_from_parts(y, mo, d, h, mi, sec):
+    try:
+        dt = datetime.datetime(int(y), int(mo), int(d), int(h), int(mi), int(sec))
+        return int(time.mktime(dt.timetuple()))
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _exif_datetime_stamp(text):
+    if not text:
+        return None
+    m = _EXIF_DT_RE.match(str(text).strip())
+    return _stamp_from_parts(*m.groups()) if m else None
+
+
+def _parse_exif_tiff(tiff):
+    if tiff[:6] == b"Exif\x00\x00":
+        tiff = tiff[6:]
+    if len(tiff) < 8:
+        return None
+    if tiff[:2] == b"II":
+        bo = "<"
+    elif tiff[:2] == b"MM":
+        bo = ">"
+    else:
+        return None
+    try:
+        magic, off0 = struct.unpack(bo + "HI", tiff[2:8])
+        if magic != 42:
+            return None
+
+        def read_ifd(off, wanted):
+            out = {}
+            if off <= 0 or off + 2 > len(tiff):
+                return out
+            count = struct.unpack(bo + "H", tiff[off:off + 2])[0]
+            for i in range(min(count, 512)):
+                e = off + 2 + i * 12
+                if e + 12 > len(tiff):
+                    break
+                tag, typ, cnt = struct.unpack(bo + "HHI", tiff[e:e + 8])
+                if tag not in wanted:
+                    continue
+                unit = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 9: 4, 10: 8}.get(typ, 1)
+                size = unit * cnt
+                if size <= 4:
+                    data = tiff[e + 8:e + 8 + size]
+                else:
+                    o = struct.unpack(bo + "I", tiff[e + 8:e + 12])[0]
+                    if o < 0 or o + size > len(tiff):
+                        continue
+                    data = tiff[o:o + size]
+                if typ == 2:
+                    out[tag] = data.split(b"\x00")[0].decode("ascii", "ignore")
+                elif typ == 4 and len(data) >= 4:
+                    out[tag] = struct.unpack(bo + "I", data[:4])[0]
+            return out
+
+        d0 = read_ifd(off0, {0x0132, 0x8769})
+        de = read_ifd(d0.get(0x8769, 0), {0x9003, 0x9004}) if d0.get(0x8769) else {}
+        for val in (de.get(0x9003), de.get(0x9004), d0.get(0x0132)):
+            stamp = _exif_datetime_stamp(val)
+            if stamp:
+                return stamp
+    except Exception:
+        return None
+    return None
+
+
+def _exif_from_jpeg(data):
+    if data[:2] != b"\xff\xd8":
+        return None
+    pos = 2
+    n = len(data)
+    while pos + 4 <= n:
+        if data[pos] != 0xff:
+            pos += 1
+            continue
+        while pos < n and data[pos] == 0xff:
+            pos += 1
+        if pos >= n:
+            break
+        marker = data[pos]
+        pos += 1
+        if marker in (0xd8, 0xd9) or 0xd0 <= marker <= 0xd7:
+            continue
+        if pos + 2 > n:
+            break
+        seglen = struct.unpack(">H", data[pos:pos + 2])[0]
+        if seglen < 2:
+            break
+        seg = data[pos + 2:pos + seglen]
+        if marker == 0xe1 and seg[:6] == b"Exif\x00\x00":
+            return seg
+        if marker == 0xda:
+            break
+        pos += seglen
+    return None
+
+
+def _exif_from_png(data):
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    pos = 8
+    while pos + 8 <= len(data):
+        length = struct.unpack(">I", data[pos:pos + 4])[0]
+        typ = data[pos + 4:pos + 8]
+        if typ == b"eXIf":
+            return data[pos + 8:pos + 8 + length]
+        if typ in (b"IDAT", b"IEND"):
+            break
+        pos += 12 + length
+    return None
+
+
+def _exif_from_webp(data):
+    if data[:4] != b"RIFF" or data[8:12] != b"WEBP":
+        return None
+    pos = 12
+    while pos + 8 <= len(data):
+        typ = data[pos:pos + 4]
+        length = struct.unpack("<I", data[pos + 4:pos + 8])[0]
+        if typ == b"EXIF":
+            return data[pos + 8:pos + 8 + length]
+        pos += 8 + length + (length & 1)
+    return None
+
+
+def _name_timestamp(name):
+    m = _NAME_TIME_RE.search(name or "")
+    if not m:
+        return None
+    return _stamp_from_parts(*m.groups())
+
+
+def image_shot_time(abs_path, name, ext, st):
+    try:
+        key = (abs_path, getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)), st.st_size)
+    except Exception:
+        key = (abs_path, 0, 0)
+    with _shot_cache_lock:
+        cached = _shot_cache.get(key)
+    if cached is not None:
+        return cached
+    stamp, source = None, ""
+    if ext in ("jpg", "jpeg", "jfif", "png", "webp"):
+        try:
+            with open(abs_path, "rb") as f:
+                head = f.read(262144)
+            if ext in ("jpg", "jpeg", "jfif"):
+                raw = _exif_from_jpeg(head)
+            elif ext == "png":
+                raw = _exif_from_png(head)
+            else:
+                raw = _exif_from_webp(head)
+            if raw:
+                stamp = _parse_exif_tiff(raw)
+                if stamp:
+                    source = "exif"
+        except Exception:
+            stamp = None
+    if not stamp:
+        stamp = _name_timestamp(name)
+        if stamp:
+            source = "name"
+    val = (stamp, source)
+    with _shot_cache_lock:
+        if len(_shot_cache) > 8000:
+            _shot_cache.clear()
+        _shot_cache[key] = val
+    return val
+
+
 def entry_of(abs_path, name, is_dir):
+    st = None
     try:
         st = os.stat(abs_path)
         size = 0 if is_dir else st.st_size
         mtime = int(st.st_mtime)
     except OSError:
         size, mtime = 0, 0
-    return {
+    kind = classify(name, is_dir)
+    out = {
         "name": name,
         "is_dir": is_dir,
         "size": size,
         "mtime": mtime,
-        "kind": classify(name, is_dir),
+        "kind": kind,
         "ext": ext_of(name),
     }
+    if kind == "image" and not is_dir and st is not None:
+        try:
+            shot_at, shot_source = image_shot_time(abs_path, name, out["ext"], st)
+        except Exception:
+            shot_at, shot_source = None, ""
+        out["shot_at"] = shot_at
+        out["shot_source"] = shot_source
+    return out
 
 
 def safe_name(name):
