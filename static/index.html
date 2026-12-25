@@ -38,6 +38,7 @@
     <symbol id="i-back" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 5 8 12l6.5 7"/></symbol>
     <symbol id="i-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 5 16 12l-6.5 7"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 10.5V16"/><circle cx="12" cy="7.5" r=".9" fill="currentColor" stroke="none"/></symbol>
     <symbol id="i-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1.1 1.1"/><path d="M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1.1-1.1"/></symbol>
     <symbol id="i-home" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11 12 3l9 8"/><path d="M5.5 9.5V21h13V9.5"/></symbol>
     <symbol id="i-empty" viewBox="0 0 24 24"><path d="M7 19a5.5 5.5 0 0 1-.6-10.96A6.5 6.5 0 0 1 19 10.7 4.15 4.15 0 0 1 18.6 19H7Z" fill="currentColor"/></symbol>
@@ -190,12 +191,15 @@
   <div class="preview-head">
     <span class="preview-name" id="previewName"></span>
     <div class="preview-actions">
+      <button class="icon-btn" id="previewInfo" title="图片信息" hidden><svg><use href="#i-info"/></svg></button>
       <button class="icon-btn" id="previewVersions" title="历史版本"><svg><use href="#i-clock"/></svg></button>
       <a class="icon-btn" id="previewDownload" title="下载" href="#"><svg><use href="#i-download"/></svg></a>
       <button class="icon-btn" id="previewClose" title="关闭"><svg><use href="#i-close"/></svg></button>
     </div>
   </div>
   <div class="preview-body" id="previewBody"></div>
+  <div class="preview-strip" id="previewStrip" hidden></div>
+  <div class="pv-info" id="previewInfoPanel" hidden></div>
   <button class="preview-nav prev" id="previewPrev"><svg><use href="#i-back"/></svg></button>
   <button class="preview-nav next" id="previewNext"><svg><use href="#i-right"/></svg></button>
 </div>

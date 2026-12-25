@@ -836,3 +836,28 @@ html[data-theme="dark"] .tray-tools{background:#1e2532}
 @keyframes pvInLeft{from{transform:translate(-50%,-50%) translateX(-28px) scale(.97);opacity:.7}to{transform:translate(-50%,-50%);opacity:1}}
 @keyframes pvInRight{from{transform:translate(-50%,-50%) translateX(28px) scale(.97);opacity:.7}to{transform:translate(-50%,-50%);opacity:1}}
 .preview-nav{z-index:5}
+
+/* 图片画廊：跟手、缩放、底部胶片条与信息面板 */
+.pv-gallery{touch-action:none}
+.pv-gallery .pv-slide{transition:transform .22s ease,opacity .22s ease}
+.pv-gallery.dragging .pv-slide{transition:none}
+.preview-strip{position:absolute;left:50%;bottom:12px;transform:translateX(-50%);z-index:7;display:flex;gap:6px;
+  max-width:min(92vw,960px);padding:7px 9px;overflow-x:auto;border-radius:14px;border:1px solid rgba(255,255,255,.14);
+  background:rgba(8,14,26,.78);backdrop-filter:blur(10px);box-shadow:0 12px 32px rgba(0,0,0,.35);scrollbar-width:none}
+.preview-strip[hidden]{display:none!important}
+.preview-strip::-webkit-scrollbar{display:none}
+.pv-thumb{flex:none;width:46px;height:46px;padding:0;border:2px solid transparent;border-radius:9px;overflow:hidden;
+  background:#1b2333;opacity:.62;transition:opacity .16s,transform .16s,border-color .16s;cursor:pointer}
+.pv-thumb img{display:block;width:100%;height:100%;object-fit:cover}
+.pv-thumb:hover{opacity:.9}
+.pv-thumb.active{border-color:#fff;opacity:1;transform:translateY(-2px);box-shadow:0 4px 14px rgba(0,0,0,.4)}
+.pv-info{position:absolute;top:62px;right:18px;z-index:7;width:min(280px,78vw);padding:12px 14px;border-radius:12px;
+  background:rgba(10,16,28,.86);backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,.14);color:#dfe7f5;
+  font-size:12px;box-shadow:0 14px 36px rgba(0,0,0,.35)}
+.pv-info[hidden]{display:none!important}
+.pv-info-title{font-weight:600;font-size:12.5px;margin-bottom:8px;word-break:break-all}
+.pv-info-row{display:flex;gap:10px;padding:3px 0;line-height:1.45}
+.pv-info-row>span{color:#93a4c0;flex:none;min-width:52px}
+.pv-info-row>b{font-weight:500;flex:1;min-width:0;word-break:break-all;overflow-wrap:anywhere}
+.pv-info-path{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;color:#b8c8e2}
+@media (max-width:700px){.pv-thumb{width:38px;height:38px}.preview-strip{bottom:8px;padding:6px 7px}}

@@ -3247,10 +3247,91 @@ const textExt = new Set(['txt', 'md', 'json', 'js', 'ts', 'css', 'html', 'xml', 
 let previewList = [];
 let previewIndex = -1;
 let previewAnim = 0;
+let pvZoom = 1, pvPanX = 0, pvPanY = 0;
+let pvStripTimer = null;
+let pvPreload = [];
+
+function schedulePreviewStripHide() {
+  clearTimeout(pvStripTimer);
+  pvStripTimer = setTimeout(() => {
+    const strip = $('previewStrip');
+    if (strip) strip.hidden = true;
+  }, 2800);
+}
+function showPreviewStrip() {
+  const strip = $('previewStrip');
+  if (!strip) return;
+  strip.hidden = false;
+  schedulePreviewStripHide();
+}
+function hidePreviewStrip() {
+  clearTimeout(pvStripTimer);
+  pvStripTimer = null;
+  const strip = $('previewStrip');
+  if (strip) strip.hidden = true;
+}
+function renderPreviewStrip(imgIdxs, curIdx, list) {
+  const strip = $('previewStrip');
+  if (!strip) return;
+  if (imgIdxs.length < 2) {
+    strip.hidden = true;
+    strip.innerHTML = '';
+    return;
+  }
+  strip.innerHTML = imgIdxs.map((idx) => {
+    const it = list[idx];
+    const active = idx === curIdx;
+    return '<button class="pv-thumb' + (active ? ' active' : '') + '" data-pv-idx="' + idx + '" title="' + escapeHtml(it.name) + '">' +
+      '<img loading="lazy" src="' + escapeHtml(inlineUrl(it._path)) + '" alt=""></button>';
+  }).join('');
+  strip.querySelectorAll('.pv-thumb').forEach((b) => {
+    b.onclick = (ev) => {
+      ev.stopPropagation();
+      const idx = Number(b.getAttribute('data-pv-idx'));
+      if (idx === previewIndex) return;
+      previewAnim = idx > previewIndex ? 1 : -1;
+      previewIndex = idx;
+      pvZoom = 1; pvPanX = 0; pvPanY = 0;
+      renderPreview();
+    };
+  });
+  showPreviewStrip();
+  requestAnimationFrame(() => {
+    const active = strip.querySelector('.pv-thumb.active');
+    if (!active) return;
+    const left = active.offsetLeft - strip.clientWidth / 2 + active.offsetWidth / 2;
+    strip.scrollTo({ left: Math.max(0, left), behavior: 'smooth' });
+  });
+}
+function showPreviewInfo(item, img) {
+  const panel = $('previewInfoPanel');
+  if (!panel) return;
+  if (!panel.hidden && panel.dataset.path === item._path) {
+    panel.hidden = true;
+    return;
+  }
+  panel.dataset.path = item._path;
+  const ready = img && img.complete && img.naturalWidth;
+  const dims = ready ? (img.naturalWidth + ' × ' + img.naturalHeight) : '读取中…';
+  panel.innerHTML = '<div class="pv-info-title">' + escapeHtml(item.name) + '</div>' +
+    '<div class="pv-info-row"><span>尺寸</span><b data-pv-dims>' + dims + '</b></div>' +
+    '<div class="pv-info-row"><span>大小</span><b>' + fmtSize(item.size) + '</b></div>' +
+    '<div class="pv-info-row"><span>修改时间</span><b>' + fmtTime(item.mtime) + '</b></div>' +
+    '<div class="pv-info-row"><span>路径</span><b class="pv-info-path">' + escapeHtml(item._path || '') + '</b></div>';
+  panel.hidden = false;
+  if (img && !ready) {
+    img.addEventListener('load', () => {
+      if (panel.hidden || panel.dataset.path !== item._path) return;
+      const d = panel.querySelector('[data-pv-dims]');
+      if (d) d.textContent = img.naturalWidth + ' × ' + img.naturalHeight;
+    }, { once: true });
+  }
+}
 function preview(item) {
   previewList = sortedEntries().filter((e) => !e.is_dir);
   previewIndex = previewList.findIndex((e) => e._path === item._path);
   previewAnim = 0;
+  pvZoom = 1; pvPanX = 0; pvPanY = 0;
   renderPreview();
   $('preview').hidden = false;
   touchRecent(item);
@@ -3266,9 +3347,14 @@ function renderPreview() {
   body.innerHTML = '';
   const kind = item.kind;
   const ext = (item.ext || '').toLowerCase();
+  const infoBtn = $('previewInfo');
+  const infoPanel = $('previewInfoPanel');
+  if (infoPanel) infoPanel.hidden = true;
   if (kind !== 'image') {
     $('previewPrev').hidden = previewList.length < 2;
     $('previewNext').hidden = previewList.length < 2;
+    if (infoBtn) infoBtn.hidden = true;
+    hidePreviewStrip();
   }
   if (kind === 'image') {
     const imgIdxs = [];
@@ -3295,39 +3381,217 @@ function renderPreview() {
     const prevEl = makeSlide(prevItem, 'pv-back pv-prev-slide');
     const nextEl = makeSlide(nextItem, 'pv-back pv-next-slide');
     const mainEl = makeSlide(item, 'pv-main');
+    let tapSuppressUntil = 0, swipe = null, pinch = null, panStart = null, wheelLock = 0, lastTap = 0;
+    const clampPan = () => {
+      if (pvZoom <= 1.001) { pvPanX = 0; pvPanY = 0; return; }
+      const maxX = stage.clientWidth * 0.45 * (pvZoom - 1);
+      const maxY = stage.clientHeight * 0.45 * (pvZoom - 1);
+      pvPanX = Math.max(-maxX, Math.min(maxX, pvPanX));
+      pvPanY = Math.max(-maxY, Math.min(maxY, pvPanY));
+    };
+    const applyZoom = () => {
+      clampPan();
+      if (pvZoom <= 1.001) {
+        pvZoom = 1; pvPanX = 0; pvPanY = 0;
+        mainEl.style.transition = '';
+        mainEl.style.transform = '';
+      } else {
+        mainEl.style.transition = 'none';
+        mainEl.style.transform = 'translate(-50%,-50%) translate(' + pvPanX + 'px,' + pvPanY + 'px) scale(' + pvZoom + ')';
+      }
+    };
+    const endSwipeVisuals = () => {
+      stage.classList.remove('dragging');
+      if (prevEl) { prevEl.style.transition = ''; prevEl.style.transform = ''; }
+      if (nextEl) { nextEl.style.transition = ''; nextEl.style.transform = ''; }
+      mainEl.style.transition = '';
+      mainEl.style.transform = '';
+      if (pvZoom > 1.001) applyZoom();
+    };
     if (prevEl) {
       prevEl.title = '上一张：' + prevItem.name;
-      prevEl.onclick = (ev) => { ev.stopPropagation(); previewStep(-1); };
+      prevEl.onclick = (ev) => {
+        ev.stopPropagation();
+        if (Date.now() < tapSuppressUntil) return;
+        previewStep(-1);
+      };
       stage.appendChild(prevEl);
     }
     stage.appendChild(mainEl);
     if (nextEl) {
       nextEl.title = '下一张：' + nextItem.name;
-      nextEl.onclick = (ev) => { ev.stopPropagation(); previewStep(1); };
+      nextEl.onclick = (ev) => {
+        ev.stopPropagation();
+        if (Date.now() < tapSuppressUntil) return;
+        previewStep(1);
+      };
       stage.appendChild(nextEl);
     }
     body.appendChild(stage);
-    let swipe = null, wheelLock = 0;
+    if (infoBtn) {
+      infoBtn.hidden = false;
+      infoBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        showPreviewInfo(item, mainEl.querySelector('img'));
+      };
+    }
+    renderPreviewStrip(imgIdxs, previewIndex, previewList);
+    const preloadImage = (it) => {
+      if (!it) return;
+      const im = new Image();
+      im.src = inlineUrl(it._path);
+      pvPreload.push(im);
+      if (pvPreload.length > 8) pvPreload.shift();
+    };
+    [2, 3].forEach((off) => {
+      if (imgIdxs.length > off) {
+        preloadImage(previewList[imgIdxs[(pos + off) % imgIdxs.length]]);
+        preloadImage(previewList[imgIdxs[(pos - off + imgIdxs.length) % imgIdxs.length]]);
+      }
+    });
+    mainEl.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (Date.now() < tapSuppressUntil) return;
+      const strip = $('previewStrip');
+      if (!strip || !strip.querySelector('.pv-thumb')) return;
+      if (strip.hidden) showPreviewStrip(); else hidePreviewStrip();
+    });
+    stage.addEventListener('dblclick', (e) => {
+      if (e.target.closest && e.target.closest('.pv-back')) return;
+      e.preventDefault();
+      if (pvZoom > 1.01) { pvZoom = 1; pvPanX = 0; pvPanY = 0; }
+      else { pvZoom = 2; pvPanX = 0; pvPanY = 0; }
+      endSwipeVisuals();
+      applyZoom();
+    });
+    stage.addEventListener('mousedown', (e) => {
+      if (pvZoom <= 1.01 || e.button !== 0) return;
+      e.preventDefault();
+      const mp = { x: e.clientX, y: e.clientY, panX: pvPanX, panY: pvPanY };
+      const move = (ev) => {
+        if (pvZoom <= 1.01) return;
+        pvPanX = mp.panX + ev.clientX - mp.x;
+        pvPanY = mp.panY + ev.clientY - mp.y;
+        applyZoom();
+      };
+      const up = () => {
+        window.removeEventListener('mousemove', move);
+        window.removeEventListener('mouseup', up);
+      };
+      window.addEventListener('mousemove', move);
+      window.addEventListener('mouseup', up);
+    });
     stage.addEventListener('touchstart', (e) => {
-      if (e.touches.length !== 1) { swipe = null; return; }
-      swipe = { x: e.touches[0].clientX, y: e.touches[0].clientY };
-    }, { passive: true });
+      if (e.touches.length === 2) {
+        swipe = null; panStart = null; lastTap = 0;
+        const a = e.touches[0], b = e.touches[1];
+        pinch = { dist: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1, zoom: pvZoom };
+        stage.classList.add('dragging');
+        if (e.cancelable) e.preventDefault();
+        return;
+      }
+      if (pinch) return;
+      if (e.touches.length !== 1) { swipe = null; panStart = null; return; }
+      const t = e.touches[0];
+      if (pvZoom > 1.01) {
+        swipe = null;
+        panStart = { x: t.clientX, y: t.clientY, panX: pvPanX, panY: pvPanY };
+        if (e.cancelable) e.preventDefault();
+      } else {
+        panStart = null;
+        swipe = { x: t.clientX, y: t.clientY, dx: 0, dy: 0 };
+      }
+    }, { passive: false });
     stage.addEventListener('touchmove', (e) => {
+      if (pinch) {
+        if (e.touches.length === 2) {
+          const a = e.touches[0], b = e.touches[1];
+          const dist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1;
+          pvZoom = Math.max(1, Math.min(4, pinch.zoom * dist / pinch.dist));
+          if (pvZoom <= 1.02) { pvZoom = 1; pvPanX = 0; pvPanY = 0; }
+          applyZoom();
+        }
+        if (e.cancelable) e.preventDefault();
+        return;
+      }
+      if (panStart) {
+        if (e.touches.length !== 1) return;
+        const t = e.touches[0];
+        pvPanX = panStart.panX + (t.clientX - panStart.x);
+        pvPanY = panStart.panY + (t.clientY - panStart.y);
+        applyZoom();
+        if (e.cancelable) e.preventDefault();
+        return;
+      }
       if (!swipe || e.touches.length !== 1) return;
-      const dx = e.touches[0].clientX - swipe.x, dy = e.touches[0].clientY - swipe.y;
-      if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) && e.cancelable) e.preventDefault();
+      const t = e.touches[0];
+      const dx = t.clientX - swipe.x, dy = t.clientY - swipe.y;
+      if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+      if (Math.abs(dy) > Math.abs(dx) * 1.25) return;
+      if (e.cancelable) e.preventDefault();
+      stage.classList.add('dragging');
+      swipe.dx = dx; swipe.dy = dy;
+      const w = stage.clientWidth || 1;
+      const tprog = Math.min(1, Math.abs(dx) / (w * 0.5));
+      mainEl.style.transition = 'none';
+      mainEl.style.transform = 'translate(-50%,-50%) translateX(' + dx + 'px) scale(' + (1 - 0.04 * tprog) + ')';
+      if (dx < 0 && nextEl) {
+        nextEl.style.transform = 'translate(-50%,-48%) translateX(' + (17 * (1 - tprog)) + '%) scale(' + (0.82 + 0.18 * tprog) + ')';
+        if (prevEl) prevEl.style.transform = 'translate(-52%,-50%) translateX(-17%) scale(' + (0.82 - 0.07 * tprog) + ')';
+      } else if (dx > 0 && prevEl) {
+        prevEl.style.transform = 'translate(-48%,-50%) translateX(' + (-17 * (1 - tprog)) + '%) scale(' + (0.82 + 0.18 * tprog) + ')';
+        if (nextEl) nextEl.style.transform = 'translate(-50%,-52%) translateX(17%) scale(' + (0.82 - 0.07 * tprog) + ')';
+      }
     }, { passive: false });
     stage.addEventListener('touchend', (e) => {
-      if (!swipe) return;
-      const t = e.changedTouches && e.changedTouches[0];
-      if (t) {
-        const dx = t.clientX - swipe.x, dy = t.clientY - swipe.y;
-        if (Math.abs(dx) > 44 && Math.abs(dx) > Math.abs(dy)) previewStep(dx < 0 ? 1 : -1);
+      if (pinch) {
+        if (e.touches.length === 0) {
+          pinch = null;
+          stage.classList.remove('dragging');
+          if (pvZoom <= 1.02) { pvZoom = 1; pvPanX = 0; pvPanY = 0; }
+          applyZoom();
+        }
+        swipe = null; panStart = null; lastTap = 0;
+        return;
       }
+      if (panStart) {
+        if (e.touches.length === 0) panStart = null;
+        return;
+      }
+      if (!swipe || e.touches.length > 0) return;
+      const t = e.changedTouches && e.changedTouches[0];
+      const dx = t ? t.clientX - swipe.x : swipe.dx;
+      const dy = t ? t.clientY - swipe.y : swipe.dy;
+      const moved = Math.abs(dx) > 8 || Math.abs(dy) > 8;
+      const w = stage.clientWidth || 1;
       swipe = null;
+      if (moved) {
+        tapSuppressUntil = Date.now() + 350;
+        if (Math.abs(dx) > Math.max(44, w * 0.16) && Math.abs(dx) > Math.abs(dy)) {
+          previewStep(dx < 0 ? 1 : -1);
+          return;
+        }
+        endSwipeVisuals();
+        return;
+      }
+      endSwipeVisuals();
+      const now = Date.now();
+      if (now - lastTap < 320) {
+        tapSuppressUntil = Date.now() + 350;
+        if (pvZoom > 1.01) { pvZoom = 1; pvPanX = 0; pvPanY = 0; }
+        else { pvZoom = 2; pvPanX = 0; pvPanY = 0; }
+        applyZoom();
+        lastTap = 0;
+      } else {
+        lastTap = now;
+      }
     });
-    stage.addEventListener('touchcancel', () => { swipe = null; });
+    stage.addEventListener('touchcancel', () => {
+      pinch = null; panStart = null; swipe = null;
+      endSwipeVisuals();
+    });
     stage.addEventListener('wheel', (e) => {
+      if (pvZoom > 1.01) { e.preventDefault(); return; }
       const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
       if (Math.abs(d) < 8) return;
       e.preventDefault();
@@ -3337,8 +3601,6 @@ function renderPreview() {
       previewStep(d > 0 ? 1 : -1);
     }, { passive: false });
   } else if (kind === 'video') {
-    $('previewPrev').hidden = previewList.length < 2;
-    $('previewNext').hidden = previewList.length < 2;
     const v = document.createElement('video');
     v.src = inlineUrl(item._path);
     v.controls = true; v.autoplay = true;
@@ -3374,8 +3636,6 @@ function renderPreview() {
     tip.innerHTML = '浏览器里直接预览；如果显示空白，请 <a href="' + downloadUrl(item._path) + '">下载 PDF</a> 查看。';
     body.appendChild(tip);
   } else {
-    $('previewPrev').hidden = previewList.length < 2;
-    $('previewNext').hidden = previewList.length < 2;
     const div = document.createElement('div');
     div.className = 'nosupport';
     div.innerHTML = typeIconHtml(item) + '<span>' + escapeHtml(item.name) + ' · ' + fmtSize(item.size) + '</span>' +
@@ -3384,6 +3644,7 @@ function renderPreview() {
   }
 }
 function previewStep(d) {
+  pvZoom = 1; pvPanX = 0; pvPanY = 0;
   const cur = previewList[previewIndex];
   if (cur && cur.kind === 'image') {
     const imgIdxs = [];
@@ -3401,7 +3662,17 @@ function previewStep(d) {
   previewAnim = d;
   renderPreview();
 }
-function closePreview() { $('preview').hidden = true; $('previewBody').innerHTML = ''; }
+function closePreview() {
+  $('preview').hidden = true;
+  $('previewBody').innerHTML = '';
+  hidePreviewStrip();
+  const infoPanel = $('previewInfoPanel');
+  if (infoPanel) infoPanel.hidden = true;
+  const infoBtn = $('previewInfo');
+  if (infoBtn) infoBtn.hidden = true;
+  pvZoom = 1; pvPanX = 0; pvPanY = 0;
+  pvPreload = [];
+}
 
 /* ---------------- 上传 ---------------- */
 const uploadQueue = [];
@@ -4136,6 +4407,12 @@ function bindEvents() {
   $('previewPrev').onclick = () => previewStep(-1);
   $('previewNext').onclick = () => previewStep(1);
   $('preview').addEventListener('click', (e) => { if (e.target === $('preview')) closePreview(); });
+  const pvStripEl = $('previewStrip');
+  if (pvStripEl) {
+    ['pointerdown', 'touchstart', 'mousedown', 'wheel'].forEach((ev) => {
+      pvStripEl.addEventListener(ev, () => { if (!pvStripEl.hidden) schedulePreviewStripHide(); }, { passive: true });
+    });
+  }
 
   // 弹窗
   $('overlay').addEventListener('mousedown', (e) => { if (e.target === $('overlay')) closeDialog(); });
